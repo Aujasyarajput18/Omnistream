@@ -69,7 +69,7 @@ choco install ffmpeg
 ### Setup
 
 ```bash
-git clone https://github.com/Aujasyarajput18/omnistream.git
+git clone https://github.com/Aujasyarajput18/Omnistream.git
 cd omnistream
 ./scripts/setup.sh
 ```
