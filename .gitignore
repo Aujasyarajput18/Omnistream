@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+.venv/
+venv/
+env/
+.env
+*.pyc
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+.cursor/
+
+# Testing
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Uploaded media files (can be large — users provide their own)
+server/media/
+
+# macOS network entitlements (machine-specific)
+server/network_entitlements.plist
+
+# Logs
+*.log
+
+# Secrets / environment
+.env
+.env.local
+.env.*.local
+
+# Implementation notes (internal dev doc, not needed by users)
+implementation_plan_of_bluetooth.md
