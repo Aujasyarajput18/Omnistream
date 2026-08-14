@@ -84,7 +84,7 @@ cd omnistream
 
 The terminal prints the server URL. Open it on your laptop to access the host dashboard. Share the same URL (or the room code) with anyone else on your network.
 
----
+--
 
 ## Streaming System Audio
 
