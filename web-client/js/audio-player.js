@@ -596,8 +596,9 @@ class OmniAudioPlayer {
         const bufferLength = this.analyser.frequencyBinCount;
         const dataArray = new Uint8Array(bufferLength);
 
-        const accentPrimary = '#8b5cf6';
-        const accentSecondary = '#06b6d4';
+        // Bar colour comes from the page's CSS so the visualizer matches the theme.
+        const barRgb = getComputedStyle(document.documentElement)
+            .getPropertyValue('--viz-rgb').trim() || '236, 233, 225';
 
         const draw = () => {
             this._animFrameId = requestAnimationFrame(draw);
@@ -615,10 +616,9 @@ class OmniAudioPlayer {
 
             ctx.clearRect(0, 0, width, height);
 
-            // Draw frequency bars with gradient
-            const barCount = Math.min(bufferLength, 64);
+            const barCount = Math.min(bufferLength, 48);
             const barWidth = width / barCount;
-            const barGap = 2;
+            const barGap = 3;
 
             for (let i = 0; i < barCount; i++) {
                 const value = dataArray[i] / 255;
@@ -627,16 +627,8 @@ class OmniAudioPlayer {
                 const x = i * barWidth;
                 const y = height - barHeight;
 
-                // Gradient from accent-primary to accent-secondary
-                const gradient = ctx.createLinearGradient(x, height, x, y);
-                const t = i / barCount;
-                gradient.addColorStop(0, `rgba(139, 92, 246, ${0.3 + value * 0.5})`);
-                gradient.addColorStop(1, `rgba(6, 182, 212, ${0.2 + value * 0.6})`);
-
-                ctx.fillStyle = gradient;
-                ctx.beginPath();
-                ctx.roundRect(x + barGap / 2, y, barWidth - barGap, barHeight, 3);
-                ctx.fill();
+                ctx.fillStyle = `rgba(${barRgb}, ${0.25 + value * 0.6})`;
+                ctx.fillRect(x + barGap / 2, y, barWidth - barGap, barHeight);
             }
 
             ctx.setTransform(1, 0, 0, 1, 0, 0);

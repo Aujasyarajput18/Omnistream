@@ -48,6 +48,13 @@ echo "→ Setting up Python virtual environment..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/../server"
 
+# A venv hard-codes its own path. If the repo folder was moved or renamed,
+# the old .venv is broken (pip fails with "bad interpreter"), so rebuild it.
+if [ -d ".venv" ] && [ ! -x "$(head -1 .venv/bin/pip 2>/dev/null | sed 's/^#!//')" ]; then
+    echo "  ⚠  Existing .venv is broken (was the folder moved?) — recreating it"
+    rm -rf .venv
+fi
+
 if [ ! -d ".venv" ]; then
     $PYTHON -m venv .venv
     echo "  ✓ Created .venv"

@@ -657,13 +657,14 @@ def create_app() -> FastAPI:
     from starlette.requests import Request as StarletteRequest
 
     class NoCacheStaticMiddleware(BaseHTTPMiddleware):
-        """Force browsers to always revalidate JS and CSS files.
+        """Force browsers to always revalidate the web client (HTML, JS, CSS).
         Prevents stale-cache bugs where old client code runs against a newer server.
+        The page itself is included: a cached index.html keeps loading old markup.
         """
         async def dispatch(self, request: StarletteRequest, call_next):
             response = await call_next(request)
             path = request.url.path
-            if path.endswith(('.js', '.css')):
+            if path == '/' or path.endswith(('.html', '.js', '.css')):
                 response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
                 response.headers['Pragma'] = 'no-cache'
                 response.headers['Expires'] = '0'

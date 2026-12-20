@@ -24,6 +24,16 @@ if [ ! -d "$VENV_DIR" ]; then
     exit 1
 fi
 
+# A moved/renamed repo leaves a venv whose scripts point at the old path.
+if [ ! -x "$(head -1 "$VENV_DIR/bin/pip" 2>/dev/null | sed 's/^#!//')" ]; then
+    echo ""
+    echo "  ✗ Virtual environment is broken (the folder was probably moved)."
+    echo "  Re-run setup to rebuild it:"
+    echo "    ./scripts/setup.sh"
+    echo ""
+    exit 1
+fi
+
 # ── Activate venv ───────────────────────────────────────────────────────────
 source "$VENV_DIR/bin/activate"
 

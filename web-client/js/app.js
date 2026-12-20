@@ -76,6 +76,7 @@
 
         // Player
         btnDisconnect: $('#btn-disconnect'),
+        btnBackDashboard: $('#btn-back-dashboard'),
         connectionIndicator: $('#connection-indicator'),
         connDot: $('#connection-indicator .conn-dot'),
         connLabel: $('#connection-indicator .conn-label'),
@@ -141,6 +142,14 @@
         if (name === 'hostDashboard') {
             checkSystemAudio();
         }
+        // The host listens on the same player screen as everyone else, but
+        // needs a way back to the room controls (stop, approvals, close room).
+        // Leaving is done from the dashboard with "Close room".
+        if (name === 'player') {
+            const isHost = Boolean(hostSecret);
+            els.btnBackDashboard.hidden = !isHost;
+            els.btnDisconnect.hidden = isHost;
+        }
     }
 
     // ==================== Status Updates ====================
@@ -170,7 +179,7 @@
 
             if (data.supported) {
                 // Ready to capture
-                els.btnSystemAudio.style.display = 'block';
+                els.btnSystemAudio.style.display = 'flex';
                 if (els.systemAudioSetup) els.systemAudioSetup.style.display = 'none';
             } else {
                 // Show setup instructions
@@ -202,8 +211,8 @@
             if (data.error) throw new Error(data.error);
 
             // Success — update button
-            if (btnText) btnText.textContent = '🎬 Capturing System Audio — LIVE';
-            els.btnSystemAudio.style.background = 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)';
+            if (btnText) btnText.textContent = 'Capturing system audio (live)';
+            els.btnSystemAudio.classList.add('is-live');
             els.btnSystemAudio.disabled = false;
             if (btnLoader) btnLoader.hidden = true;
 
@@ -212,7 +221,7 @@
             if (els.npSource) els.npSource.textContent = 'Capturing whatever is playing on this device';
         } catch (e) {
             els.btnSystemAudio.disabled = false;
-            if (btnText) btnText.textContent = '🎬 Start Capturing System Audio';
+            if (btnText) btnText.textContent = 'Capture system audio';
             if (btnLoader) btnLoader.hidden = true;
             // Show error
             if (els.systemAudioSetup) {
@@ -346,10 +355,10 @@
             actions.className = 'pending-actions';
             const approve = document.createElement('button');
             approve.className = 'btn-approve';
-            approve.textContent = '✓ Approve';
+            approve.textContent = 'Approve';
             const reject = document.createElement('button');
             reject.className = 'btn-reject';
-            reject.textContent = '✕ Reject';
+            reject.textContent = 'Decline';
             actions.append(approve, reject);
             item.append(name, actions);
 
@@ -415,7 +424,7 @@
                 if (uid === userId) {
                     const badge = document.createElement('span');
                     badge.className = 'user-badge-host';
-                    badge.textContent = 'HOST';
+                    badge.textContent = 'Host';
                     item.appendChild(badge);
                 }
                 els.usersList.appendChild(item);
@@ -483,7 +492,7 @@
                 currentRoom = result.room;
                 els.waitingRoomCode.textContent = code;
                 els.waitingHostName.textContent = result.room.host_name || '—';
-                els.waitingStatus.textContent = '⏳ Pending host approval...';
+                els.waitingStatus.textContent = 'Waiting for the host…';
                 showScreen('waiting');
 
                 // Connect to audio WS while waiting — server will push room_approved/rejected
@@ -647,7 +656,7 @@
             // Unexpected drop while in waiting room — stay on waiting screen and reconnect
             // so the server can still push room_approved/rejected via WebSocket
             if (els.waitingStatus) {
-                els.waitingStatus.textContent = '⚠️ Connection lost — reconnecting…';
+                els.waitingStatus.textContent = 'Connection lost, reconnecting…';
             }
             _scheduleReconnect({ waitingForApproval: true });
         } else {
@@ -803,7 +812,7 @@
         const sourceName = msg.source ? msg.source.split('/').pop() : 'Audio Stream';
         if (els.npTitle) els.npTitle.textContent = sourceName;
         if (els.npSource) els.npSource.textContent = msg.source || 'Live stream';
-        if (els.npStatusIcon) els.npStatusIcon.textContent = '⏳';
+        if (els.npStatusIcon) els.npStatusIcon.textContent = '';
         if (els.npStatusText) els.npStatusText.textContent = 'Buffering…';
 
         // Tell the audio player to hold output until scheduled time
@@ -813,7 +822,7 @@
 
         // After delay, update UI to playing
         setTimeout(() => {
-            if (els.npStatusIcon) els.npStatusIcon.textContent = '▶';
+            if (els.npStatusIcon) els.npStatusIcon.textContent = '';
             if (els.npStatusText) els.npStatusText.textContent = 'Playing';
             if (els.npStatus) els.npStatus.classList.add('playing');
             if (player) player.startVisualizer(els.canvas);
@@ -826,7 +835,7 @@
 
         // Update waiting screen briefly, then jump to player
         if (els.waitingStatus) {
-            els.waitingStatus.textContent = '✅ Approved! Starting audio...';
+            els.waitingStatus.textContent = 'Approved. Starting audio…';
             els.waitingStatus.style.color = 'var(--success)';
         }
 
@@ -893,7 +902,7 @@
             // Show a brief visual indicator
             const badge = _getSyncBadgeEl();
             if (badge) {
-                badge.textContent = '↺ Resyncing';
+                badge.textContent = 'Resyncing';
                 badge.style.color = 'var(--warning)';
             }
         };
@@ -916,7 +925,7 @@
         }
 
         if (msg.is_playing) {
-            els.npStatusIcon.textContent = '▶';
+            els.npStatusIcon.textContent = '';
             els.npStatusText.textContent = 'Streaming';
             els.npStatus.classList.add('playing');
             els.npTitle.textContent = msg.source ? msg.source.split('/').pop() : 'Audio Stream';
@@ -930,10 +939,10 @@
                 player._startPlayback();
             }
         } else {
-            els.npStatusIcon.textContent = '⏸';
+            els.npStatusIcon.textContent = '';
             els.npStatusText.textContent = 'Waiting for audio';
-            els.npTitle.textContent = 'No media loaded';
-            els.npSource.textContent = 'Host will start streaming soon';
+            els.npTitle.textContent = 'Nothing playing yet';
+            els.npSource.textContent = "The host hasn't started anything.";
         }
 
         if (!waitingForApproval) {
@@ -982,7 +991,7 @@
         const now = performance.now();
         if (stats.isPlaying && player.lastPacketTime > 0 && (now - player.lastPacketTime < 1000)) {
             if (els.npStatusText.textContent !== 'Streaming') {
-                els.npStatusIcon.textContent = '▶';
+                els.npStatusIcon.textContent = '';
                 els.npStatusText.textContent = 'Streaming';
                 els.npStatus.classList.add('playing');
             }
@@ -1008,11 +1017,11 @@
         const el = _getSyncBadgeEl();
         if (!el) return;
         const MAP = {
-            synced:  { label: '⬡ Synced',  color: 'var(--success)' },
-            good:    { label: '◈ Good',     color: 'var(--success)' },
-            fair:    { label: '◇ Fair',     color: 'var(--warning)' },
-            poor:    { label: '⚠ Poor',     color: 'var(--error)'   },
-            unsynced:{ label: '○ Syncing…', color: 'var(--text-tertiary)' },
+            synced:  { label: 'Synced',  color: 'var(--success)' },
+            good:    { label: 'Good',     color: 'var(--success)' },
+            fair:    { label: 'Fair',     color: 'var(--warning)' },
+            poor:    { label: 'Poor',     color: 'var(--error)'   },
+            unsynced:{ label: 'Syncing…', color: 'var(--text-tertiary)' },
         };
         const entry = MAP[quality] || MAP.unsynced;
         el.textContent = entry.label;
@@ -1077,22 +1086,40 @@
 
             if (result.status === 'ready') {
                 if (uploadStatus) {
-                    uploadStatus.textContent = `✅ Ready: ${result.filename}`;
+                    uploadStatus.textContent = `Loaded ${result.filename}`;
                     uploadStatus.style.color = 'var(--success)';
                 }
                 // Show the "Stream This" button with the file path stored
                 if (streamFileBtn) {
                     streamFileBtn.dataset.filepath = result.path;
-                    streamFileBtn.querySelector('.btn-text').textContent = `▶ Stream “${result.filename}” to Everyone`;
-                    streamFileBtn.style.display = 'block';
+                    streamFileBtn.dataset.streaming = '';
+                    streamFileBtn.querySelector('.btn-text').textContent = `Play “${result.filename}” for everyone`;
+                    streamFileBtn.style.display = 'flex';
                 }
             } else {
                 const errMsg = result.error || 'Upload failed';
-                if (uploadStatus) { uploadStatus.textContent = `❌ ${errMsg}`; uploadStatus.style.color = 'var(--error)'; }
+                if (uploadStatus) { uploadStatus.textContent = errMsg; uploadStatus.style.color = 'var(--error)'; }
             }
         } catch (err) {
-            if (uploadStatus) { uploadStatus.textContent = `❌ Error: ${err.message}`; uploadStatus.style.color = 'var(--error)'; }
+            if (uploadStatus) { uploadStatus.textContent = `Upload failed: ${err.message}`; uploadStatus.style.color = 'var(--error)'; }
         }
+    }
+
+    async function stopStream(filePath) {
+        const streamFileBtn = $('#btn-stream-file');
+        const uploadStatus = $('#upload-status');
+        setLoading(streamFileBtn, true);
+        try {
+            await fetch(`${baseUrl}/api/media/stop`, { method: 'POST' });
+        } catch (err) {
+            if (uploadStatus) { uploadStatus.textContent = `Could not stop: ${err.message}`; uploadStatus.style.color = 'var(--error)'; }
+            return;
+        } finally {
+            setLoading(streamFileBtn, false);
+        }
+        streamFileBtn.dataset.streaming = '';
+        streamFileBtn.querySelector('.btn-text').textContent = `Play “${filePath.split('/').pop()}” for everyone`;
+        if (uploadStatus) { uploadStatus.textContent = 'Stopped.'; uploadStatus.style.color = ''; }
     }
 
     async function streamFile(filePath) {
@@ -1109,22 +1136,13 @@
 
             if (result.status === 'streaming') {
                 if (uploadStatus) {
-                    const fname = filePath.split('/').pop();
-                    uploadStatus.textContent = `📡 Streaming to all listeners… starting in 2s`;
+                    uploadStatus.textContent = 'Streaming to everyone. Playback starts in about 2 seconds.';
                     uploadStatus.style.color = 'var(--accent-primary)';
                 }
                 if (streamFileBtn) {
-                    streamFileBtn.querySelector('.btn-text').textContent = '⏹ Stop Stream';
+                    streamFileBtn.querySelector('.btn-text').textContent = 'Stop';
                     streamFileBtn.dataset.streaming = 'true';
                     setLoading(streamFileBtn, false);
-                    streamFileBtn.onclick = async () => {
-                        await fetch(`${baseUrl}/api/media/stop`, { method: 'POST' });
-                        streamFileBtn.querySelector('.btn-text').textContent = `▶ Stream “${filePath.split('/').pop()}” to Everyone`;
-                        streamFileBtn.dataset.streaming = '';
-                        streamFileBtn.onclick = null;
-                        // Re-attach original handler
-                        streamFileBtn.addEventListener('click', () => streamFile(streamFileBtn.dataset.filepath), { once: true });
-                    };
                 }
 
                 // Auto-connect the HOST's own browser to hear the audio too.
@@ -1134,11 +1152,11 @@
                 }
             } else {
                 const errMsg = result.error || 'Failed to start stream';
-                if (uploadStatus) { uploadStatus.textContent = `❌ ${errMsg}`; uploadStatus.style.color = 'var(--error)'; }
+                if (uploadStatus) { uploadStatus.textContent = errMsg; uploadStatus.style.color = 'var(--error)'; }
                 if (streamFileBtn) setLoading(streamFileBtn, false);
             }
         } catch (err) {
-            if (uploadStatus) { uploadStatus.textContent = `❌ Error: ${err.message}`; uploadStatus.style.color = 'var(--error)'; }
+            if (uploadStatus) { uploadStatus.textContent = `Upload failed: ${err.message}`; uploadStatus.style.color = 'var(--error)'; }
             if (streamFileBtn) setLoading(streamFileBtn, false);
         }
     }
@@ -1176,8 +1194,8 @@
         els.btnCopyCode.addEventListener('click', () => {
             const code = els.hostRoomCode.textContent;
             navigator.clipboard.writeText(code).then(() => {
-                els.btnCopyCode.textContent = '✓ Copied!';
-                setTimeout(() => { els.btnCopyCode.textContent = '📋 Copy'; }, 2000);
+                els.btnCopyCode.textContent = 'Copied';
+                setTimeout(() => { els.btnCopyCode.textContent = 'Copy code'; }, 2000);
             });
         });
 
@@ -1190,11 +1208,9 @@
                 const shareUrl = `${base}/?room=${encodeURIComponent(code)}`;
                 navigator.clipboard.writeText(shareUrl).then(() => {
                     const original = btnShareLink.textContent;
-                    btnShareLink.textContent = '✓ Link Copied!';
-                    btnShareLink.style.background = 'linear-gradient(135deg, #22c55e, #16a34a)';
+                    btnShareLink.textContent = 'Link copied';
                     setTimeout(() => {
                         btnShareLink.textContent = original;
-                        btnShareLink.style.background = '';
                     }, 2500);
                 });
             });
@@ -1208,7 +1224,7 @@
             btnShowQr.addEventListener('click', async () => {
                 if (!qrContainer.hidden) {
                     qrContainer.hidden = true;
-                    btnShowQr.textContent = '📷 QR';
+                    btnShowQr.textContent = 'Show QR';
                     return;
                 }
                 // Fetch QR from server
@@ -1219,7 +1235,7 @@
                     if (data.data_uri) {
                         qrImage.src = data.data_uri;
                         qrContainer.hidden = false;
-                        btnShowQr.textContent = '✕ Hide';
+                        btnShowQr.textContent = 'Hide QR';
                     }
                 } catch (e) {
                     console.error('QR fetch failed:', e);
@@ -1228,7 +1244,11 @@
         }
 
         els.btnHostConnectStream.addEventListener('click', () => {
-            connectToStream();
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                showScreen('player');  // already connected: just show the player
+            } else {
+                connectToStream();
+            }
         });
         els.btnCloseRoom.addEventListener('click', closeRoom);
 
@@ -1264,9 +1284,13 @@
         // "Stream This Song" button — shown after upload
         const streamFileBtn = $('#btn-stream-file');
         if (streamFileBtn) {
+            // One handler toggles between play and stop.
             streamFileBtn.addEventListener('click', () => {
                 const fp = streamFileBtn.dataset.filepath;
-                if (fp && !streamFileBtn.dataset.streaming) {
+                if (!fp) return;
+                if (streamFileBtn.dataset.streaming) {
+                    stopStream(fp);
+                } else {
                     streamFile(fp);
                 }
             });
@@ -1302,6 +1326,8 @@
 
         // Player
         els.btnDisconnect.addEventListener('click', disconnect);
+        // Audio keeps playing on this device; only the view changes.
+        els.btnBackDashboard.addEventListener('click', () => showScreen('hostDashboard'));
 
         // Volume
         els.volumeSlider.addEventListener('input', (e) => {
@@ -1378,7 +1404,7 @@
             }
         });
 
-        console.log('[OmniStream] Web client v0.2.0 initialized');
+        console.log('[OmniStream] Web client v0.1.0 initialized');
     }
 
     if (document.readyState === 'loading') {

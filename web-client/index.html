@@ -4,83 +4,52 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <meta name="description" content="OmniStream — Private synchronized audio streaming over local network">
+    <meta name="description" content="Listen to the audio from one computer on everyone's phone, in sync, over the local network.">
+    <meta name="theme-color" content="#121212">
     <title>OmniStream</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=0.4.0">
+    <!-- No web fonts: this page is often served on a hotspot with no internet. -->
+    <link rel="stylesheet" href="css/style.css?v=0.5.0">
 </head>
 <body>
-    <!-- ==================== HOME SCREEN ==================== -->
+    <!-- ==================== HOME ==================== -->
     <div id="screen-home" class="screen active">
-        <div class="connect-container">
-            <div class="logo-section">
-                <span class="home-eyebrow">Shared listening, properly done</span>
-                <div class="logo-icon">
-                    <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <circle cx="24" cy="24" r="22" stroke="url(#grad1)" stroke-width="2.5" opacity="0.3"/>
-                        <circle cx="24" cy="24" r="15" stroke="url(#grad1)" stroke-width="2" opacity="0.5"/>
-                        <circle cx="24" cy="24" r="8" fill="url(#grad1)"/>
-                        <circle cx="24" cy="24" r="3" fill="var(--bg-primary)"/>
-                        <path d="M32 16 Q38 24 32 32" stroke="url(#grad1)" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.6"/>
-                        <path d="M35 13 Q43 24 35 35" stroke="url(#grad1)" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.35"/>
-                        <defs>
-                            <linearGradient id="grad1" x1="0" y1="0" x2="48" y2="48">
-                                <stop offset="0%" stop-color="var(--accent-primary)"/>
-                                <stop offset="100%" stop-color="var(--accent-secondary)"/>
-                            </linearGradient>
-                        </defs>
-                    </svg>
-                </div>
-                <h1 class="logo-text">OmniStream</h1>
-                <p class="logo-tagline">Private audio streaming over your local network</p>
-            </div>
+        <div class="page">
+            <header class="masthead">
+                <span class="wordmark"><span class="wordmark-dot" aria-hidden="true"></span>OmniStream</span>
+            </header>
 
-            <!-- Two action cards -->
-            <div class="home-actions">
-                <button id="btn-host" class="action-card glass-card">
-                    <div class="action-icon">
-                        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                            <path d="M12 15V3m0 12l-4-4m4 4l4-4"/>
-                            <path d="M2 17l.621 2.485A2 2 0 0 0 4.561 21h14.878a2 2 0 0 0 1.94-1.515L22 17"/>
-                        </svg>
-                    </div>
-                    <span class="action-title">Host a Room</span>
-                    <span class="action-desc">Stream your audio to friends</span>
+            <h1 class="page-title">Play this computer's audio on everyone's phone.</h1>
+            <p class="page-lede">Everyone on the same Wi‑Fi opens this page and listens in their own headphones, in sync. No app, no account.</p>
+
+            <div class="choice-list">
+                <button id="btn-host" class="choice">
+                    <span class="choice-text">
+                        <span class="choice-title">Host a room</span>
+                        <span class="choice-desc">You have the audio. Others listen.</span>
+                    </span>
+                    <span class="choice-arrow" aria-hidden="true">→</span>
                 </button>
-
-                <button id="btn-join" class="action-card glass-card">
-                    <div class="action-icon">
-                        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
-                            <polyline points="10 17 15 12 10 7"/>
-                            <line x1="15" y1="12" x2="3" y2="12"/>
-                        </svg>
-                    </div>
-                    <span class="action-title">Join a Room</span>
-                    <span class="action-desc">Listen with a room code</span>
+                <button id="btn-join" class="choice">
+                    <span class="choice-text">
+                        <span class="choice-title">Join a room</span>
+                        <span class="choice-desc">You have a code from the host.</span>
+                    </span>
+                    <span class="choice-arrow" aria-hidden="true">→</span>
                 </button>
             </div>
 
-            <!-- Direct connect (legacy fallback) -->
             <details class="direct-connect" id="direct-connect-section">
-                <summary class="direct-connect-toggle">Direct connect (advanced)</summary>
-                <div class="direct-connect-body glass-card">
-                    <div class="input-group">
-                        <label for="server-url" class="input-label">Server Address</label>
-                        <div class="input-wrapper">
-                            <input type="text" id="server-url" class="input-field"
-                                placeholder="e.g. 192.168.1.42:8000" autocomplete="off" spellcheck="false">
-                            <div class="input-icon">
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-                            </div>
-                        </div>
+                <summary>Connect to a server address instead</summary>
+                <div class="direct-connect-body">
+                    <label for="server-url" class="field-label">Server address</label>
+                    <div class="inline-form">
+                        <input type="text" id="server-url" class="input-field"
+                            placeholder="192.168.1.42:8000" autocomplete="off" spellcheck="false">
+                        <button id="btn-connect" class="btn btn-secondary">
+                            <span class="btn-text">Connect</span>
+                            <span class="btn-loader" hidden><span class="spinner"></span></span>
+                        </button>
                     </div>
-                    <button id="btn-connect" class="btn btn-primary btn-glow">
-                        <span class="btn-text">Connect</span>
-                        <span class="btn-loader" hidden><span class="spinner"></span></span>
-                    </button>
                 </div>
             </details>
 
@@ -89,89 +58,79 @@
                 <span class="status-text"></span>
             </div>
 
-            <div class="connect-footer">
-                <span class="version-badge">v0.2.0</span>
-                <span class="footer-sep">·</span>
-                <a href="https://github.com/omnistream" class="footer-link" target="_blank">GitHub</a>
-            </div>
+            <footer class="page-footer">
+                <span>v0.1.0</span>
+                <a href="https://github.com/Aujasyarajput18/Omnistream" rel="noopener" target="_blank">Source on GitHub</a>
+            </footer>
         </div>
-
-        <div class="bg-gradient"></div>
-        <div class="bg-grid"></div>
     </div>
 
-    <!-- ==================== HOST SETUP SCREEN ==================== -->
+    <!-- ==================== HOST SETUP ==================== -->
     <div id="screen-host-setup" class="screen">
-        <div class="connect-container">
-            <div class="logo-section">
-                <h2 class="section-heading">Create a Room</h2>
-                <p class="logo-tagline">Set up your streaming session</p>
-            </div>
+        <div class="page">
+            <button id="btn-back-home-host" class="back-link">← Back</button>
+            <h2 class="page-title">Start a room</h2>
 
-            <div class="host-form glass-card">
-                <div class="input-group">
-                    <label for="host-name" class="input-label">Your Name</label>
-                    <input type="text" id="host-name" class="input-field" placeholder="e.g. John" autocomplete="off" spellcheck="false">
+            <div class="host-form">
+                <div class="field">
+                    <label for="host-name" class="field-label">Your name</label>
+                    <input type="text" id="host-name" class="input-field" placeholder="Shown to listeners" autocomplete="off" spellcheck="false">
                 </div>
 
-                <div class="input-group">
-                    <label class="input-label">Room Visibility</label>
+                <fieldset class="field">
+                    <legend class="field-label">Who can join</legend>
                     <div class="radio-group" id="visibility-options">
-                        <label class="radio-option" data-value="private">
-                            <span class="radio-dot"></span>
-                            <div class="radio-content">
-                                <span class="radio-title">🔒 Private</span>
-                                <span class="radio-desc">You approve who joins</span>
-                            </div>
-                        </label>
                         <label class="radio-option selected" data-value="public">
                             <span class="radio-dot"></span>
-                            <div class="radio-content">
-                                <span class="radio-title">🌐 Public</span>
-                                <span class="radio-desc">Anyone with the code can join</span>
-                            </div>
+                            <span class="radio-content">
+                                <span class="radio-title">Anyone with the code</span>
+                                <span class="radio-desc">Good for a room full of friends.</span>
+                            </span>
+                        </label>
+                        <label class="radio-option" data-value="private">
+                            <span class="radio-dot"></span>
+                            <span class="radio-content">
+                                <span class="radio-title">Only people I approve</span>
+                                <span class="radio-desc">You'll see a request for each person.</span>
+                            </span>
                         </label>
                         <label class="radio-option" data-value="invite">
                             <span class="radio-dot"></span>
-                            <div class="radio-content">
-                                <span class="radio-title">✉️ Invite Only</span>
-                                <span class="radio-desc">Share invite links</span>
-                            </div>
+                            <span class="radio-content">
+                                <span class="radio-title">Invite link only</span>
+                                <span class="radio-desc">The code alone isn't enough.</span>
+                            </span>
                         </label>
                     </div>
-                </div>
+                </fieldset>
 
-                <button id="btn-create-room" class="btn btn-primary btn-glow">
-                    <span class="btn-text">Create Room</span>
+                <button id="btn-create-room" class="btn btn-primary btn-block">
+                    <span class="btn-text">Create room</span>
                     <span class="btn-loader" hidden><span class="spinner"></span></span>
                 </button>
             </div>
-
-            <button id="btn-back-home-host" class="btn btn-ghost btn-small">← Back</button>
         </div>
-        <div class="bg-gradient"></div>
     </div>
 
-    <!-- ==================== JOIN SCREEN ==================== -->
+    <!-- ==================== JOIN ==================== -->
     <div id="screen-join" class="screen">
-        <div class="connect-container">
-            <div class="logo-section">
-                <h2 class="section-heading">Join a Room</h2>
-                <p class="logo-tagline">Enter the room code shared by the host</p>
-            </div>
+        <div class="page">
+            <button id="btn-back-home-join" class="back-link">← Back</button>
+            <h2 class="page-title">Join a room</h2>
+            <p class="page-lede">Ask the host for their room code.</p>
 
-            <div class="join-form glass-card">
-                <div class="input-group">
-                    <label for="join-name" class="input-label">Your Name</label>
-                    <input type="text" id="join-name" class="input-field" placeholder="e.g. Jane" autocomplete="off" spellcheck="false">
+            <div class="join-form">
+                <div class="field">
+                    <label for="room-code" class="field-label">Room code</label>
+                    <input type="text" id="room-code" class="input-field input-code" placeholder="ABC-1234" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8">
                 </div>
 
-                <div class="input-group">
-                    <label for="room-code" class="input-label">Room Code</label>
-                    <input type="text" id="room-code" class="input-field input-code" placeholder="MOV-42K8" autocomplete="off" spellcheck="false" maxlength="8" style="text-transform: uppercase; text-align: center; font-size: 1.8rem; letter-spacing: 0.15em;">
+                <div class="field">
+                    <label for="join-name" class="field-label">Your name</label>
+                    <input type="text" id="join-name" class="input-field" placeholder="So the host knows who you are" autocomplete="off" spellcheck="false">
                 </div>
 
-                <button id="btn-join-room" class="btn btn-primary btn-glow">
+                <button id="btn-join-room" class="btn btn-primary btn-block">
                     <span class="btn-text">Join</span>
                     <span class="btn-loader" hidden><span class="spinner"></span></span>
                 </button>
@@ -181,141 +140,107 @@
                     <span class="status-text"></span>
                 </div>
             </div>
-
-            <button id="btn-back-home-join" class="btn btn-ghost btn-small">← Back</button>
         </div>
-        <div class="bg-gradient"></div>
     </div>
 
-    <!-- ==================== WAITING ROOM SCREEN ==================== -->
+    <!-- ==================== WAITING FOR APPROVAL ==================== -->
     <div id="screen-waiting" class="screen">
-        <div class="connect-container">
-            <div class="logo-section">
-                <div class="waiting-pulse">
-                    <span class="waiting-ring"></span>
-                    <span class="waiting-ring ring-2"></span>
-                    <span class="waiting-core"></span>
-                </div>
-                <h2 class="section-heading">Waiting for approval</h2>
-                <p class="logo-tagline">The host will let you in shortly</p>
-            </div>
+        <div class="page">
+            <h2 class="page-title">Waiting for the host</h2>
+            <p class="page-lede">This room is private. You'll start hearing audio as soon as the host lets you in.</p>
 
-            <div class="waiting-card glass-card">
-                <div class="waiting-info">
-                    <span class="waiting-label">Room</span>
-                    <span class="waiting-value" id="waiting-room-code">MOV-42K8</span>
+            <dl class="facts">
+                <div class="fact">
+                    <dt>Room</dt>
+                    <dd class="mono" id="waiting-room-code">—</dd>
                 </div>
-                <div class="waiting-info">
-                    <span class="waiting-label">Host</span>
-                    <span class="waiting-value" id="waiting-host-name">—</span>
+                <div class="fact">
+                    <dt>Host</dt>
+                    <dd id="waiting-host-name">—</dd>
                 </div>
-                <div class="waiting-info">
-                    <span class="waiting-label">Status</span>
-                    <span class="waiting-value waiting-status" id="waiting-status">⏳ Pending</span>
+                <div class="fact">
+                    <dt>Status</dt>
+                    <dd id="waiting-status"><span class="spinner spinner-inline"></span>Pending</dd>
                 </div>
-            </div>
+            </dl>
 
-            <button id="btn-cancel-join" class="btn btn-ghost btn-small">Cancel</button>
+            <button id="btn-cancel-join" class="btn btn-secondary">Cancel</button>
         </div>
-        <div class="bg-gradient"></div>
     </div>
 
-    <!-- ==================== HOST DASHBOARD (room created, managing) ==================== -->
+    <!-- ==================== HOST DASHBOARD ==================== -->
     <div id="screen-host-dashboard" class="screen">
-        <div class="connect-container" style="max-width: 520px;">
-            <div class="logo-section">
-                <h2 class="section-heading">Your Room</h2>
-            </div>
+        <div class="page">
+            <header class="masthead">
+                <span class="wordmark"><span class="wordmark-dot" aria-hidden="true"></span>OmniStream</span>
+                <button id="btn-close-room" class="text-btn text-btn-danger">Close room</button>
+            </header>
 
-            <!-- Room code display -->
-            <div class="room-code-display glass-card">
-                <span class="room-code-label">Share this code</span>
-                <span class="room-code-value" id="host-room-code">MOV-42K8</span>
+            <section class="room-code-display">
+                <p class="field-label">Room code — tell your listeners</p>
+                <p class="room-code-value" id="host-room-code">—</p>
                 <div class="room-code-actions">
-                    <button id="btn-copy-code" class="btn btn-ghost btn-small">📋 Copy</button>
-                    <button id="btn-show-qr" class="btn btn-ghost btn-small">📷 QR</button>
-                    <button id="btn-share-link" class="btn btn-ghost btn-small" title="Copy shareable join link">🔗 Share Link</button>
+                    <button id="btn-copy-code" class="btn btn-secondary btn-small">Copy code</button>
+                    <button id="btn-share-link" class="btn btn-secondary btn-small" title="Copy a link that opens this room">Copy link</button>
+                    <button id="btn-show-qr" class="btn btn-secondary btn-small">Show QR</button>
                 </div>
-                <!-- QR Code (hidden until toggled) -->
-                <div id="qr-container" hidden style="margin-top: 12px;">
-                    <img id="qr-image" src="" alt="QR Code" style="width:160px;height:160px;border-radius:8px;background:#fff;padding:8px;">
-                    <p style="font-size:0.72rem;color:var(--text-tertiary);margin-top:6px;">Scan to join on mobile</p>
+                <div id="qr-container" class="qr" hidden>
+                    <img id="qr-image" src="" alt="QR code that opens this room">
+                    <p>Scan with a phone camera to join.</p>
                 </div>
-            </div>
+            </section>
 
+            <section class="panel" id="pending-panel" hidden>
+                <h3 class="panel-title">Asking to join</h3>
+                <div id="pending-list" class="pending-list"></div>
+                <p class="empty" id="pending-empty">No one is waiting.</p>
+            </section>
 
-            <!-- Pending join requests (private rooms) -->
-            <div class="pending-panel glass-card" id="pending-panel" hidden>
-                <h3 class="panel-title">Join Requests</h3>
-                <div id="pending-list" class="pending-list">
-                    <!-- Populated dynamically -->
-                </div>
-                <p class="pending-empty" id="pending-empty">No pending requests</p>
-            </div>
+            <section class="panel">
+                <h3 class="panel-title">Listening <span class="count" id="user-count">1</span></h3>
+                <div id="users-list" class="users-list"></div>
+            </section>
 
-            <!-- Connected users -->
-            <div class="users-panel glass-card">
-                <h3 class="panel-title">Connected <span class="user-count" id="user-count">1</span></h3>
-                <div id="users-list" class="users-list">
-                    <!-- Populated dynamically -->
-                </div>
-            </div>
-
-            <!-- System Audio Capture (for movie nights) -->
-            <div class="system-audio-panel glass-card" id="system-audio-panel">
-                <h3 class="panel-title">🎬 Stream System Audio</h3>
-                <p class="system-audio-desc">Capture whatever is playing on this device — movies, Spotify, YouTube — and stream it to everyone's headphones.</p>
+            <section class="panel" id="system-audio-panel">
+                <h3 class="panel-title">Everything playing on this computer</h3>
+                <p class="panel-desc">Send whatever you're playing — a film, Spotify, a browser tab — to everyone's headphones.</p>
                 <div id="system-audio-status" class="system-audio-loading">
-                    <span class="spinner"></span> Checking...
+                    <span class="spinner"></span> Checking whether this computer supports it…
                 </div>
-                <button id="btn-system-audio" class="btn btn-primary btn-glow" style="width:100%;display:none;">
-                    <span class="btn-text">🎬 Start Capturing System Audio</span>
+                <button id="btn-system-audio" class="btn btn-primary btn-block">
+                    <span class="btn-text">Capture system audio</span>
                     <span class="btn-loader" hidden><span class="spinner"></span></span>
                 </button>
-                <div id="system-audio-setup" style="display:none;">
+                <div id="system-audio-setup">
                     <div class="setup-steps" id="setup-steps-text"></div>
                 </div>
-            </div>
+            </section>
 
-            <!-- Media Upload -->
-            <div class="media-upload-panel glass-card">
-                <h3 class="panel-title">🎵 Load Audio</h3>
-                <div id="media-drop-zone" class="media-drop-zone" role="button" tabindex="0" aria-label="Drop audio file or click to browse">
-                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="drop-icon">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                        <polyline points="17 8 12 3 7 8"/>
-                        <line x1="12" y1="3" x2="12" y2="15"/>
-                    </svg>
-                    <p class="drop-text">Drop audio file here<br><span class="drop-hint">or click to browse</span></p>
-                    <p class="drop-formats">MP3 · FLAC · WAV · OGG · AAC</p>
+            <section class="panel">
+                <h3 class="panel-title">Or play a file</h3>
+                <div id="media-drop-zone" class="media-drop-zone" role="button" tabindex="0" aria-label="Choose or drop an audio file">
+                    <p class="drop-text">Drop an audio file here, or <span class="drop-link">choose one</span></p>
+                    <p class="drop-formats">MP3, FLAC, WAV, OGG or AAC</p>
                 </div>
-                <input type="file" id="media-file-input" accept="audio/*" style="display:none">
+                <input type="file" id="media-file-input" accept="audio/*" hidden>
                 <p id="upload-status" class="upload-status" hidden></p>
-                <!-- Shown after file is uploaded -->
-                <button id="btn-stream-file" class="btn btn-primary btn-glow" style="width:100%;display:none;margin-top:10px;" data-filepath="">
-                    <span class="btn-text">▶ Stream This Song to Everyone</span>
+                <button id="btn-stream-file" class="btn btn-primary btn-block" data-filepath="">
+                    <span class="btn-text">Play for everyone</span>
                     <span class="btn-loader" hidden><span class="spinner"></span></span>
                 </button>
-            </div>
+            </section>
 
-            <!-- Now connect to stream -->
-            <button id="btn-host-connect-stream" class="btn btn-secondary" style="width: 100%;">
-                <span class="btn-text">🎧 Listen as Host</span>
+            <button id="btn-host-connect-stream" class="btn btn-secondary btn-block">
+                <span class="btn-text">Listen on this device too</span>
             </button>
-
-            <button id="btn-close-room" class="btn btn-ghost btn-small" style="color: var(--error);">Close Room</button>
         </div>
-        <div class="bg-gradient"></div>
     </div>
 
-    <!-- ==================== PLAYER SCREEN ==================== -->
+    <!-- ==================== PLAYER ==================== -->
     <div id="screen-player" class="screen">
         <header class="player-header">
             <div class="header-left">
-                <div class="logo-small">
-                    <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4" fill="url(#grad2)"/><circle cx="12" cy="12" r="8" stroke="url(#grad2)" stroke-width="1.5" opacity="0.5"/><defs><linearGradient id="grad2" x1="0" y1="0" x2="24" y2="24"><stop offset="0%" stop-color="var(--accent-primary)"/><stop offset="100%" stop-color="var(--accent-secondary)"/></linearGradient></defs></svg>
-                </div>
-                <span class="header-title">OmniStream</span>
+                <span class="wordmark"><span class="wordmark-dot" aria-hidden="true"></span>OmniStream</span>
                 <span class="room-badge" id="player-room-code" hidden></span>
             </div>
             <div class="header-right">
@@ -323,100 +248,71 @@
                     <span class="conn-dot"></span>
                     <span class="conn-label">Connected</span>
                 </div>
-                <button id="btn-disconnect" class="btn btn-ghost btn-small">Disconnect</button>
+                <button id="btn-back-dashboard" class="text-btn" hidden>Back to room</button>
+                <button id="btn-disconnect" class="text-btn">Leave</button>
             </div>
         </header>
 
         <main class="player-main">
-            <!-- Now Playing Card -->
-            <section class="now-playing glass-card" id="now-playing">
+            <section class="now-playing" id="now-playing">
+                <div class="np-info">
+                    <div class="np-status" id="np-status">
+                        <span class="np-status-icon"></span>
+                        <span class="np-status-text">Waiting for audio</span>
+                    </div>
+                    <h2 class="np-title" id="np-title">Nothing playing yet</h2>
+                    <p class="np-source" id="np-source">The host hasn't started anything.</p>
+                </div>
+
+                <button id="audio-unlock-banner" class="unlock-banner" type="button" onclick="window._unlockAudio && window._unlockAudio()">
+                    <strong>Tap to turn on sound</strong>
+                    <span>Your browser needs a tap before it will play audio.</span>
+                </button>
+
                 <div class="np-visualizer" id="visualizer-container">
                     <canvas id="audio-visualizer" width="600" height="200"></canvas>
                 </div>
-                <div class="np-info">
-                    <div class="np-status" id="np-status">
-                        <span class="np-status-icon">⏸</span>
-                        <span class="np-status-text">Waiting for audio...</span>
-                    </div>
-                    <!-- Mobile audio unlock banner: shown when AudioContext is suspended -->
-                    <div id="audio-unlock-banner" style="display:none; margin-top:12px; padding:12px 20px; background:linear-gradient(135deg,rgba(139,92,246,0.25),rgba(6,182,212,0.15)); border:1px solid rgba(139,92,246,0.4); border-radius:12px; text-align:center; cursor:pointer;" onclick="window._unlockAudio && window._unlockAudio()">
-                        <span style="font-size:1.5rem;">🔊</span>
-                        <p style="margin:6px 0 0; font-weight:600; color:var(--text-primary);">Tap to Enable Audio</p>
-                        <p style="margin:4px 0 0; font-size:0.8rem; color:var(--text-secondary);">Your browser requires a tap to start audio playback</p>
-                    </div>
-                    <h2 class="np-title" id="np-title">No media loaded</h2>
-                    <p class="np-source" id="np-source">Connect to a host to start listening</p>
-                </div>
 
-                <!-- Volume Control -->
                 <div class="volume-control">
-                    <button id="btn-mute" class="btn btn-icon" aria-label="Mute">
-                        <svg id="icon-volume" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                    <button id="btn-mute" class="btn-icon" aria-label="Mute">
+                        <svg id="icon-volume" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
                             <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
                             <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
                         </svg>
-                        <svg id="icon-muted" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" hidden>
+                        <svg id="icon-muted" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden>
                             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
                             <line x1="23" y1="9" x2="17" y2="15"/>
                             <line x1="17" y1="9" x2="23" y2="15"/>
                         </svg>
                     </button>
                     <div class="slider-container">
-                        <input type="range" id="volume-slider" class="slider" min="0" max="100" value="80">
+                        <input type="range" id="volume-slider" class="slider" min="0" max="100" value="80" aria-label="Volume">
                         <div class="slider-fill" id="volume-fill" style="width: 80%"></div>
                     </div>
                     <span class="volume-value" id="volume-value">80%</span>
                 </div>
             </section>
 
-            <!-- Stats Panel -->
-            <section class="stats-panel glass-card">
-                <h3 class="panel-title">Stream Stats</h3>
-                <div class="stats-grid">
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-packets">0</span>
-                        <span class="stat-label">Packets</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-latency">—</span>
-                        <span class="stat-label">RTT</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-buffer">—</span>
-                        <span class="stat-label">Buffer</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-dropped">0</span>
-                        <span class="stat-label">Dropped</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-offset">—</span>
-                        <span class="stat-label">Offset</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-jitter">—</span>
-                        <span class="stat-label">Jitter</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-sync">—</span>
-                        <span class="stat-label">Sync</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-value" id="stat-ooo">0</span>
-                        <span class="stat-label">Reorder</span>
-                    </div>
-                </div>
-            </section>
+            <details class="stats-panel">
+                <summary>Connection details</summary>
+                <dl class="stats-grid">
+                    <div class="stat-item"><dt>Sync</dt><dd id="stat-sync">—</dd></div>
+                    <div class="stat-item"><dt>Clock offset</dt><dd id="stat-offset">—</dd></div>
+                    <div class="stat-item"><dt>Round trip</dt><dd id="stat-latency">—</dd></div>
+                    <div class="stat-item"><dt>Buffer</dt><dd id="stat-buffer">—</dd></div>
+                    <div class="stat-item"><dt>Jitter</dt><dd id="stat-jitter">—</dd></div>
+                    <div class="stat-item"><dt>Packets</dt><dd id="stat-packets">0</dd></div>
+                    <div class="stat-item"><dt>Dropped</dt><dd id="stat-dropped">0</dd></div>
+                    <div class="stat-item"><dt>Reordered</dt><dd id="stat-ooo">0</dd></div>
+                </dl>
+            </details>
         </main>
-
-        <div class="bg-gradient"></div>
     </div>
 
-    <script src="js/jitter-buffer.js?v=0.3.3"></script>
-    <script src="js/sync-client.js?v=0.3.3"></script>
-    <script src="js/audio-player.js?v=0.3.3"></script>
-    <script src="js/app.js?v=0.3.3"></script>
-
+    <script src="js/jitter-buffer.js?v=0.5.0"></script>
+    <script src="js/sync-client.js?v=0.5.0"></script>
+    <script src="js/audio-player.js?v=0.5.0"></script>
+    <script src="js/app.js?v=0.5.0"></script>
 </body>
 </html>
