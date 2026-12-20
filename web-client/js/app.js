@@ -104,7 +104,9 @@
         statOffset: $('#stat-offset'),
         statJitter: $('#stat-jitter'),
         statSync: $('#stat-sync'),
-        statOoo: $('#stat-ooo'),
+        statDelay: $('#stat-delay'),
+        headphoneDelay: $('#headphone-delay'),
+        headphoneDelayValue: $('#headphone-delay-value'),
     };
 
     // ==================== State ====================
@@ -117,6 +119,9 @@
     let statsInterval = null;
     let wakeLock = null;
     let _audioUnlockCheckInterval = null;  // polls for suspended AudioContext on mobile
+    let latencyReportInterval = null;
+    const HEADPHONE_DELAY_KEY = 'omnistream.headphoneDelayMs';
+    let headphoneDelayMs = Number(localStorage.getItem(HEADPHONE_DELAY_KEY)) || 0;
 
     // Room state
     let currentRoom = null;      // Room info object
@@ -638,6 +643,8 @@
         releaseWakeLock();
         clearInterval(statsInterval);
         clearInterval(pendingPollInterval);
+        clearInterval(latencyReportInterval);
+        latencyReportInterval = null;
         clearInterval(_audioUnlockCheckInterval);
         _audioUnlockCheckInterval = null;
         statsInterval = null;
@@ -759,6 +766,11 @@
     }
 
     function handleControlMessage(msg) {
+        // Heartbeats carry the room-wide playout delay; read it before the
+        // sync client consumes the message.
+        if (player && typeof msg.playout_delay_ms === 'number') {
+            player.setRoomDelay(msg.playout_delay_ms);
+        }
         if (syncClient && syncClient.handleMessage(msg)) return;
 
         switch (msg.type) {
@@ -795,7 +807,7 @@
         // play_at_ms is server wall-clock time (Date.now() equivalent on server).
         // syncClient.offset = server_time - client_Date.now(), so:
         //   client_Date.now_at_play = play_at_ms - offset
-        // We then convert to performance.now() space for the audio gate.
+        // Converted to performance.now() space to time the "Playing" label.
         const playAtServerMs = msg.play_at_ms;
         const offsetMs = syncClient ? syncClient.offset : 0;
         // When server time = play_at_ms, client Date.now() = play_at_ms - offset
@@ -815,9 +827,9 @@
         if (els.npStatusIcon) els.npStatusIcon.textContent = '';
         if (els.npStatusText) els.npStatusText.textContent = 'Buffering…';
 
-        // Tell the audio player to hold output until scheduled time
+        // Frames carry their own play time; just drop the previous stream's tail.
         if (player) {
-            player.schedulePlayAt(playAtPerfMs);
+            player.newStream();
         }
 
         // After delay, update UI to playing
@@ -877,27 +889,29 @@
         syncClient = new SyncClient();
         syncClient.start(ws, msg.sync_config || {});
 
+        if (player) {
+            player.setClock(() => ({
+                offset: syncClient ? syncClient.offset : 0,
+                ready: Boolean(syncClient && syncClient.syncCount > 0),
+            }));
+            player.setHeadphoneDelay(headphoneDelayMs);
+            if (typeof msg.playout_delay_ms === 'number') player.setRoomDelay(msg.playout_delay_ms);
+        }
+        clearInterval(latencyReportInterval);
+        latencyReportInterval = setInterval(sendLatencyReport, 1000);
+
         // ── Sync quality callback ────────────────────────────────────────
         syncClient.onSyncUpdate = (isSynced, offset, rtt, quality) => {
             _applySyncQualityBadge(quality);
         };
 
         // ── Hard resync callback ─────────────────────────────────────────
-        // Called when clock drift exceeds maxDriftMs. Flush the jitter buffer
-        // so playback resynchronizes from the correct server position.
+        // Called when the clock offset jumps by more than maxDriftMs.
         syncClient.onHardResync = (driftMs, serverPositionMs) => {
             console.warn(`[App] Hard resync — drift=${driftMs.toFixed(1)}ms, flushing audio buffers`);
 
-            if (player) {
-                // ScriptProcessor path: flush the jitter buffer
-                if (player.jitterBuffer) {
-                    player.jitterBuffer.flush();
-                }
-                // AudioWorklet path: send reset command to the worklet thread
-                if (player._workletNode) {
-                    player._workletNode.port.postMessage({ type: 'reset' });
-                }
-            }
+            // The playout engine re-aligns on its own once the clock offset
+            // is corrected, so there is nothing to flush here.
 
             // Show a brief visual indicator
             const badge = _getSyncBadgeEl();
@@ -933,9 +947,7 @@
 
             if (player) {
                 player.startVisualizer(els.canvas);
-                // Audio is already streaming — start the playback engine immediately.
-                // The server also sends a play_start right after connected, which will
-                // schedule a proper synchronized start via schedulePlayAt().
+                // Audio is already streaming — start the playback engine now.
                 player._startPlayback();
             }
         } else {
@@ -961,8 +973,11 @@
         if (!player) return;
         const stats = player.getStats();
 
-        els.statPackets.textContent = formatNumber(stats.packets);
-        els.statDropped.textContent = formatNumber(stats.dropped);
+        // How far this device's playback is from the room's shared timeline.
+        els.statPackets.textContent = stats.isPlaying
+            ? `${Math.abs(stats.syncErrorMs) < 0.05 ? '0.0' : stats.syncErrorMs.toFixed(1)}ms`
+            : '—';
+        els.statDropped.textContent = formatNumber(stats.gaps + stats.dropped);
         els.statBuffer.textContent = `${stats.bufferMs}ms`;
 
         if (syncClient) {
@@ -986,7 +1001,7 @@
         }
 
         els.statJitter.textContent = stats.jitterMs > 0 ? `${stats.jitterMs}ms` : '—';
-        els.statOoo.textContent = formatNumber(stats.outOfOrder || 0);
+        els.statDelay.textContent = stats.roomDelayMs !== null ? `${stats.roomDelayMs}ms` : '—';
 
         const now = performance.now();
         if (stats.isPlaying && player.lastPacketTime > 0 && (now - player.lastPacketTime < 1000)) {
@@ -996,6 +1011,33 @@
                 els.npStatus.classList.add('playing');
             }
         }
+    }
+
+    /**
+     * Tell the server how much delay this device needs to play without gaps.
+     * The room delay becomes the largest need, so everyone stays in sync.
+     */
+    function sendLatencyReport() {
+        if (!player || !ws || ws.readyState !== WebSocket.OPEN) return;
+        const need = player.getLatencyNeed();
+        if (need === null) return;
+        ws.send(JSON.stringify({ type: 'latency_report', need_ms: need }));
+    }
+
+    function renderHeadphoneDelay() {
+        if (els.headphoneDelay) els.headphoneDelay.value = String(headphoneDelayMs);
+        if (els.headphoneDelayValue) els.headphoneDelayValue.textContent = `${headphoneDelayMs} ms`;
+        document.querySelectorAll('[data-headphone-delay]').forEach((b) => {
+            b.classList.toggle('selected', Number(b.dataset.headphoneDelay) === headphoneDelayMs);
+        });
+    }
+
+    function setHeadphoneDelay(ms) {
+        headphoneDelayMs = Math.max(0, Math.min(500, Math.round(Number(ms) / 10) * 10 || 0));
+        localStorage.setItem(HEADPHONE_DELAY_KEY, String(headphoneDelayMs));
+        renderHeadphoneDelay();
+        if (player) player.setHeadphoneDelay(headphoneDelayMs);
+        sendLatencyReport();
     }
 
     function formatNumber(n) {
@@ -1299,6 +1341,9 @@
         // Join
         els.btnJoinRoom.addEventListener('click', joinRoom);
         els.btnBackHomeJoin.addEventListener('click', () => showScreen('home'));
+        els.joinName.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') joinRoom();
+        });
         els.roomCode.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') joinRoom();
         });
@@ -1328,6 +1373,15 @@
         els.btnDisconnect.addEventListener('click', disconnect);
         // Audio keeps playing on this device; only the view changes.
         els.btnBackDashboard.addEventListener('click', () => showScreen('hostDashboard'));
+
+        // Headphone delay (per device, remembered)
+        renderHeadphoneDelay();
+        if (els.headphoneDelay) {
+            els.headphoneDelay.addEventListener('input', (e) => setHeadphoneDelay(e.target.value));
+        }
+        document.querySelectorAll('[data-headphone-delay]').forEach((b) => {
+            b.addEventListener('click', () => setHeadphoneDelay(b.dataset.headphoneDelay));
+        });
 
         // Volume
         els.volumeSlider.addEventListener('input', (e) => {

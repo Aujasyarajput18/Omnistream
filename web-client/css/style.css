@@ -611,6 +611,20 @@ fieldset { border: 0; min-width: 0; }
     font-variant-numeric: tabular-nums;
 }
 
+.delay-control {
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.delay-head { display: flex; justify-content: space-between; align-items: baseline; }
+.delay-value { font-family: var(--mono); font-size: 14px; font-variant-numeric: tabular-nums; }
+.delay-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.delay-presets .btn.selected { background: var(--text-primary); color: var(--bg); border-color: var(--text-primary); }
+.delay-control .slider { height: 4px; }
+.delay-hint { font-size: 13px; color: var(--text-tertiary); }
+
 .stats-panel summary {
     cursor: pointer;
     list-style: none;

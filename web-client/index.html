@@ -294,6 +294,19 @@
                 </div>
             </section>
 
+            <section class="delay-control">
+                <div class="delay-head">
+                    <label for="headphone-delay" class="field-label">Headphone delay</label>
+                    <span class="delay-value" id="headphone-delay-value">0 ms</span>
+                </div>
+                <div class="delay-presets">
+                    <button type="button" class="btn btn-secondary btn-small" data-headphone-delay="0">Wired or speaker</button>
+                    <button type="button" class="btn btn-secondary btn-small" data-headphone-delay="200">Bluetooth</button>
+                </div>
+                <input type="range" id="headphone-delay" class="slider" min="0" max="500" step="10" value="0" aria-describedby="headphone-delay-hint">
+                <p class="delay-hint" id="headphone-delay-hint">Bluetooth earbuds play sound late. If this phone sounds behind the others, move the slider right until they line up. This phone remembers it.</p>
+            </section>
+
             <details class="stats-panel">
                 <summary>Connection details</summary>
                 <dl class="stats-grid">
@@ -302,17 +315,17 @@
                     <div class="stat-item"><dt>Round trip</dt><dd id="stat-latency">—</dd></div>
                     <div class="stat-item"><dt>Buffer</dt><dd id="stat-buffer">—</dd></div>
                     <div class="stat-item"><dt>Jitter</dt><dd id="stat-jitter">—</dd></div>
-                    <div class="stat-item"><dt>Packets</dt><dd id="stat-packets">0</dd></div>
-                    <div class="stat-item"><dt>Dropped</dt><dd id="stat-dropped">0</dd></div>
-                    <div class="stat-item"><dt>Reordered</dt><dd id="stat-ooo">0</dd></div>
+                    <div class="stat-item"><dt>Timing error</dt><dd id="stat-packets">—</dd></div>
+                    <div class="stat-item"><dt>Gaps</dt><dd id="stat-dropped">0</dd></div>
+                    <div class="stat-item"><dt>Room delay</dt><dd id="stat-delay">—</dd></div>
                 </dl>
             </details>
         </main>
     </div>
 
-    <script src="js/jitter-buffer.js?v=0.5.0"></script>
-    <script src="js/sync-client.js?v=0.5.0"></script>
-    <script src="js/audio-player.js?v=0.5.0"></script>
-    <script src="js/app.js?v=0.5.0"></script>
+    <script src="js/sync-client.js?v=0.6.0"></script>
+    <script src="js/playout-engine.js?v=0.6.0"></script>
+    <script src="js/audio-player.js?v=0.6.0"></script>
+    <script src="js/app.js?v=0.6.0"></script>
 </body>
 </html>

@@ -1,78 +1,61 @@
 /**
- * OmniStream — Web Audio API Player
- * 
- * Receives raw PCM audio over WebSocket (as binary AudioPacket frames),
- * decodes the packet header, and feeds the audio to Web Audio API for playback.
- * 
- * Phase 2: Uses JitterBuffer for packet reordering and adaptive buffering.
- * Packets flow: WebSocket → parse header → decode PCM → JitterBuffer → ScriptProcessor → speakers
+ * OmniStream — Web Audio player
+ *
+ * Receives PCM frames over the WebSocket and hands them, with their server
+ * timestamps, to the playout engine (js/playout-engine.js), which plays each
+ * frame at exactly `timestamp + room delay` so every listener is in sync.
+ *
+ * This class owns the browser side of that: creating the AudioContext,
+ * decoding packets, telling the engine how AudioContext time maps to server
+ * time, applying the per-device headphone delay, and measuring how much delay
+ * this device needs so the server can pick a room delay that works for all.
  */
+
+const SCRIPT_BUFFER_SIZE = 1024;      // ScriptProcessor block (~21 ms)
+const TRANSIT_WINDOW = 250;           // packets kept for jitter stats (~5 s)
+const NEED_MARGIN_MS = 25;            // safety margin on top of measured need
 
 class OmniAudioPlayer {
     constructor() {
-        // Audio context (created on user interaction due to browser autoplay policy)
         /** @type {AudioContext|null} */
         this.audioContext = null;
         /** @type {GainNode|null} */
         this.gainNode = null;
 
-        // Packet header size (must match server's HEADER_SIZE)
         this.HEADER_SIZE = 16;
-
-        // Audio config (set by server on connect)
         this.sampleRate = 48000;
         this.channels = 2;
         this.bitDepth = 16;
         this.frameDurationMs = 20;
 
-        // Jitter buffer (Phase 2) — replaces raw queue
-        // Create a default buffer immediately so packets arriving before
-        // configure() aren't silently dropped (critical on mobile where
-        // the WebSocket handshake + configure() has a race with first packets).
-        /** @type {JitterBuffer} */
-        this.jitterBuffer = new JitterBuffer({
-            targetMs: 60,
-            maxMs: 300,
-            minMs: 20,
-            frameDurationMs: 20,
-        });
-
-        // AudioWorklet node (preferred) or ScriptProcessor (fallback)
         /** @type {AudioWorkletNode|null} */
         this._workletNode = null;
         /** @type {ScriptProcessorNode|null} */
         this._scriptNode = null;
-        this._useWorklet = false;  // Set to true if worklet loaded successfully
+        this._useWorklet = false;
+        /** @type {PlayoutCore|null} main-thread engine for the ScriptProcessor path */
+        this._core = null;
+        this._engineStats = { bufferedMs: 0, errorMs: 0, rate: 1, underruns: 0, jumps: 0 };
 
-        // Residual buffer for ScriptProcessor fallback
-        this._residualLeft = null;
-        this._residualRight = null;
-        this._residualOffset = 0;
+        // Timing
+        /** @type {() => ({offset: number, ready: boolean})} */
+        this._clock = () => ({ offset: 0, ready: false });
+        this._ctxToServerMs = null;
+        this.roomDelayMs = null;          // from the server
+        this.headphoneDelayMs = 0;        // set by the listener
+        this._timingTimer = null;
+        this._renderLeadMs = 0;           // how far ahead of "heard" we render
+        this._transits = [];              // packet arrival - timestamp, ms
 
         // Stats
         this.packetsReceived = 0;
         this.packetsDropped = 0;
         this.lastPacketTime = 0;
-        this._workletUnderruns = 0;
-        this._workletBuffered = 0;
-        this._workletDropped = 0;
-        this._workletBuffering = true;
 
-        // Visualizer
         /** @type {AnalyserNode|null} */
         this.analyser = null;
         this._animFrameId = null;
-
-        // State
         this.isPlaying = false;
-
-        // Synchronized start — set by schedulePlayAt()
-        this._playAtLocalMs = null;   // performance.now() timestamp to start output
-        this._playScheduled = false;  // true while waiting for the scheduled time
-        // Frames held in main thread during gate (NOT pushed to worklet until release)
-        // Max 10 frames = 200ms pre-buffer to have audio ready exactly at play_at
-        this._preBuffer = [];         // [{left, right}]
-        this._preBufferMax = 10;      // ~200ms at 20ms/frame
     }
 
     /**
@@ -83,55 +66,44 @@ class OmniAudioPlayer {
 
         this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
             sampleRate: this.sampleRate,
+            latencyHint: 'interactive',
         });
 
-        // Try to register AudioWorklet processor (requires HTTPS or localhost)
+        // AudioWorklet needs a secure page (localhost or HTTPS). Phones opening
+        // http://<laptop-ip> get the ScriptProcessor path, which uses the same
+        // engine on the main thread.
         if (this.audioContext.audioWorklet) {
             try {
-                await this.audioContext.audioWorklet.addModule('js/audio-worklet-processor.js?v=0.3.3');
+                await this.audioContext.audioWorklet.addModule('js/playout-engine.js?v=0.6.0');
                 this._useWorklet = true;
-                console.log('[AudioPlayer] AudioWorklet loaded successfully');
             } catch (e) {
-                console.warn('[AudioPlayer] AudioWorklet unavailable (needs HTTPS/localhost), falling back to ScriptProcessor:', e.message);
-                this._useWorklet = false;
+                console.warn('[AudioPlayer] AudioWorklet unavailable, using ScriptProcessor:', e.message);
             }
-        } else {
-            this._useWorklet = false;
-            console.warn('[AudioPlayer] AudioWorklet not supported, using ScriptProcessor fallback');
         }
 
-        // Create gain node for volume control
         this.gainNode = this.audioContext.createGain();
         this.gainNode.gain.value = 0.8;
-
-        // Create analyser for visualization
         this.analyser = this.audioContext.createAnalyser();
         this.analyser.fftSize = 256;
         this.analyser.smoothingTimeConstant = 0.8;
-
-        // Connect: gain → analyser → destination
         this.gainNode.connect(this.analyser);
         this.analyser.connect(this.audioContext.destination);
 
-        // Resume if suspended (autoplay policy)
         if (this.audioContext.state === 'suspended') {
-            await this.audioContext.resume();
+            try { await this.audioContext.resume(); } catch (_) { /* needs a tap */ }
         }
 
         console.log('[AudioPlayer] Initialized:', this.audioContext.sampleRate, 'Hz',
-            this._useWorklet ? '(AudioWorklet)' : '(ScriptProcessor fallback)');
+            this._useWorklet ? '(AudioWorklet)' : '(ScriptProcessor)');
     }
 
     /**
-     * Attempt to resume a suspended AudioContext.
-     * On mobile (iOS/Android), the context can get suspended even after init().
-     * Safe to call at any time — only acts if state is 'suspended'.
+     * Resume a suspended AudioContext (mobile browsers suspend it freely).
      */
     async resumeIfSuspended() {
         if (this.audioContext && this.audioContext.state === 'suspended') {
             try {
                 await this.audioContext.resume();
-                console.log('[AudioPlayer] AudioContext resumed from suspended state');
             } catch (e) {
                 console.warn('[AudioPlayer] Could not resume AudioContext:', e.message);
             }
@@ -144,46 +116,110 @@ class OmniAudioPlayer {
         this.bitDepth = config.bit_depth || 16;
         this.frameDurationMs = config.frame_duration_ms || 20;
         this.HEADER_SIZE = config.header_size || 16;
+    }
 
-        // Initialize jitter buffer with audio frame parameters
-        this.jitterBuffer = new JitterBuffer({
-            targetMs: 60,   // 60ms target (was 100ms) — lower latency
-            maxMs: 300,
-            minMs: 20,
-            frameDurationMs: this.frameDurationMs,
-        });
+    /**
+     * Where to read the server clock from.
+     * @param {() => ({offset: number, ready: boolean})} fn
+     *   offset: server time minus Date.now(), in ms; ready: offset is measured
+     */
+    setClock(fn) {
+        this._clock = fn;
+    }
 
-        console.log('[AudioPlayer] Configured:', {
-            sampleRate: this.sampleRate,
-            channels: this.channels,
-            frameDurationMs: this.frameDurationMs,
-            jitterTarget: '60ms',
-        });
+    /** Room-wide delay chosen by the server. */
+    setRoomDelay(ms) {
+        if (typeof ms === 'number' && isFinite(ms)) {
+            this.roomDelayMs = ms;
+            this._pushTiming();
+        }
+    }
+
+    /** Extra delay of this device's headphones (e.g. Bluetooth), in ms. */
+    setHeadphoneDelay(ms) {
+        this.headphoneDelayMs = Math.max(0, Math.min(800, Number(ms) || 0));
+        this._pushTiming();
+    }
+
+    /** Server time right now, or null before the clock is synced. */
+    _serverNow() {
+        const c = this._clock();
+        return c.ready ? Date.now() + c.offset : null;
+    }
+
+    /**
+     * Recompute how AudioContext time maps to the server time at which that
+     * audio is heard, and send it to the engine. Runs a few times a second;
+     * the mapping drifts slowly as the sound card's clock drifts.
+     */
+    _pushTiming() {
+        const ctx = this.audioContext;
+        if (!ctx) return;
+        const c = this._clock();
+        if (!c.ready) return;
+
+        // performance.now() → server time
+        const perfToServer = Date.now() + c.offset - performance.now();
+
+        let ctxToServer;
+        const ts = typeof ctx.getOutputTimestamp === 'function' ? ctx.getOutputTimestamp() : null;
+        if (ts && ts.performanceTime > 0 && ts.contextTime > 0) {
+            // contextTime is what's coming out of the speaker at performanceTime,
+            // so this already includes the device's output latency.
+            ctxToServer = ts.performanceTime - ts.contextTime * 1000 + perfToServer;
+        } else {
+            const outLatency = ((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1000;
+            ctxToServer = performance.now() - ctx.currentTime * 1000 + outLatency + perfToServer;
+        }
+
+        if (this._ctxToServerMs === null || Math.abs(ctxToServer - this._ctxToServerMs) > 30) {
+            this._ctxToServerMs = ctxToServer;   // first value, or the clock jumped
+        } else {
+            this._ctxToServerMs += (ctxToServer - this._ctxToServerMs) * 0.05;
+        }
+
+        // How far ahead of the speaker we render (worklet: about one block).
+        if (this._useWorklet) {
+            const heardNow = ctx.currentTime * 1000 + this._ctxToServerMs;
+            this._renderLeadMs = Math.max(0, heardNow - (performance.now() + perfToServer)) + 3;
+        }
+
+        if (this.roomDelayMs === null) return;
+        const offsetMs = this.headphoneDelayMs - this.roomDelayMs;
+        if (this._workletNode) {
+            this._workletNode.port.postMessage({
+                type: 'timing', ctxToServerMs: this._ctxToServerMs, offsetMs,
+            });
+        }
+        if (this._core) this._core.setTiming(this._ctxToServerMs, offsetMs);
+    }
+
+    /**
+     * Delay this device needs so no audio arrives too late to play:
+     * headphone delay + network transit (95th percentile) + render lead.
+     * Reported to the server, which sets the room delay to the largest need.
+     * @returns {number|null}
+     */
+    getLatencyNeed() {
+        if (this._transits.length < 20) return null;
+        const sorted = this._transits.slice().sort((a, b) => a - b);
+        const p95 = sorted[Math.floor(sorted.length * 0.95)];
+        return Math.round(this.headphoneDelayMs + Math.max(0, p95) + this._renderLeadMs + NEED_MARGIN_MS);
     }
 
     /**
      * Process a binary WebSocket message containing an AudioPacket.
-     * @param {ArrayBuffer} data - Raw packet bytes (header + compressed/raw PCM payload)
+     * @param {ArrayBuffer} data
      */
     processPacket(data) {
         if (data.byteLength <= this.HEADER_SIZE) return;
-
         const view = new DataView(data);
-
-        // Parse header (matching server's packet.py format)
-        const vtByte    = view.getUint8(0);
-        const channelId = view.getUint8(1);
-        const seqId     = view.getUint16(2, false);  // big-endian
-        // Read timestamp (bytes 4-11, uint64 big-endian) as two uint32s
-        const tsHigh    = view.getUint32(4, false);
-        const tsLow     = view.getUint32(8, false);
-        const timestampUs = tsHigh * 0x100000000 + tsLow;
-        const payloadLen  = view.getUint16(12, false);
-        const flags       = view.getUint8(14);
-
-        const payloadStart = this.HEADER_SIZE;
-        const payloadEnd   = payloadStart + payloadLen;
-
+        const tsHigh = view.getUint32(4, false);
+        const tsLow = view.getUint32(8, false);
+        const tsMs = (tsHigh * 0x100000000 + tsLow) / 1000;
+        const payloadLen = view.getUint16(12, false);
+        const flags = view.getUint8(14);
+        const payloadEnd = this.HEADER_SIZE + payloadLen;
         if (payloadEnd > data.byteLength) {
             this.packetsDropped++;
             return;
@@ -191,395 +227,176 @@ class OmniAudioPlayer {
 
         this.packetsReceived++;
         this.lastPacketTime = performance.now();
-
-        // Ensure AudioContext is running (mobile browsers suspend it aggressively)
-        if (this.audioContext && this.audioContext.state === 'suspended') {
-            this.resumeIfSuspended(); // fire-and-forget; next packet will benefit
+        const serverNow = this._serverNow();
+        if (serverNow !== null) {
+            this._transits.push(serverNow - tsMs);
+            if (this._transits.length > TRANSIT_WINDOW) this._transits.shift();
         }
 
-        // Slice out the payload bytes
-        const payload = data.slice(payloadStart, payloadEnd);
+        if (this.audioContext && this.audioContext.state === 'suspended') {
+            this.resumeIfSuspended();
+        }
 
-        // FLAG 0x08 = COMPRESSED — payload is zlib-compressed PCM (server's zlib.compress level=1)
-        // Browser's DecompressionStream('deflate') matches Python's zlib format (RFC 1950).
+        const payload = data.slice(this.HEADER_SIZE, payloadEnd);
         const FLAG_COMPRESSED = 0x08;
         if (flags & FLAG_COMPRESSED) {
-            // Async path: decompress then decode. Fire-and-forget is fine here because
-            // packets arrive 20ms apart and decompression takes <1ms per frame.
-            this._decompressAndRoute(payload, seqId, timestampUs);
+            this._decompressAndRoute(payload, tsMs);
         } else {
-            // Direct path: raw PCM payload
-            this._decodePcmAndRoute(payload, seqId, timestampUs);
+            this._decodeAndRoute(payload, tsMs);
         }
     }
 
-    /**
-     * Decompress a zlib-compressed payload then decode as PCM.
-     * Uses the browser's native DecompressionStream API (no library needed).
-     * @param {ArrayBuffer} compressedBuffer
-     * @param {number} seqId
-     * @param {number} timestampUs
-     */
-    async _decompressAndRoute(compressedBuffer, seqId, timestampUs) {
-        // Check if DecompressionStream is available (missing on older Safari/iOS)
+    async _decompressAndRoute(compressed, tsMs) {
         if (typeof DecompressionStream === 'undefined') {
-            // Fallback: try to decode as raw PCM — server may have sent uncompressed
-            // despite the flag, or the flag is wrong. Either way, don't crash.
-            console.warn('[AudioPlayer] DecompressionStream unavailable — treating as raw PCM');
-            this._decodePcmAndRoute(compressedBuffer, seqId, timestampUs);
+            this._decodeAndRoute(compressed, tsMs);
             return;
         }
         try {
-            const pcmBuffer = await this._decompress(compressedBuffer);
-            this._decodePcmAndRoute(pcmBuffer, seqId, timestampUs);
+            const ds = new DecompressionStream('deflate');
+            const stream = new Blob([compressed]).stream().pipeThrough(ds);
+            const pcm = await new Response(stream).arrayBuffer();
+            this._decodeAndRoute(pcm, tsMs);
         } catch (e) {
             console.error('[AudioPlayer] Decompression failed:', e);
             this.packetsDropped++;
         }
     }
 
-    /**
-     * Decompress zlib (deflate) bytes using the browser's DecompressionStream.
-     * Python's zlib.compress() produces RFC 1950 (zlib header + deflate body),
-     * which the browser calls 'deflate'.
-     * @param {ArrayBuffer} compressed
-     * @returns {Promise<ArrayBuffer>} Raw PCM bytes
-     */
-    async _decompress(compressed) {
-        const ds     = new DecompressionStream('deflate');
-        const writer = ds.writable.getWriter();
-        const reader = ds.readable.getReader();
-
-        writer.write(new Uint8Array(compressed));
-        writer.close();
-
-        const chunks = [];
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            chunks.push(value);
+    /** Decode s16le PCM into Float32 channels and queue it with its timestamp. */
+    _decodeAndRoute(pcmBuffer, tsMs) {
+        const pcm = new Int16Array(pcmBuffer);
+        const count = pcm.length / this.channels;
+        const left = new Float32Array(count);
+        const right = new Float32Array(count);
+        for (let i = 0; i < count; i++) {
+            left[i] = pcm[i * this.channels] / 32768;
+            right[i] = this.channels > 1 ? pcm[i * this.channels + 1] / 32768 : left[i];
         }
 
-        const totalLen = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-        const result   = new Uint8Array(totalLen);
-        let offset = 0;
-        for (const chunk of chunks) {
-            result.set(chunk, offset);
-            offset += chunk.byteLength;
-        }
-        return result.buffer;
-    }
-
-    /**
-     * Decode a raw s16le PCM ArrayBuffer into Float32 left/right channels
-     * and route to the playback engine (gate-aware).
-     * @param {ArrayBuffer} pcmBuffer - Raw s16le PCM bytes
-     * @param {number} seqId
-     * @param {number} timestampUs
-     */
-    _decodePcmAndRoute(pcmBuffer, seqId, timestampUs) {
-        const pcmData         = new Int16Array(pcmBuffer);
-        const samplesPerChannel = pcmData.length / this.channels;
-        const left  = new Float32Array(samplesPerChannel);
-        const right = new Float32Array(samplesPerChannel);
-
-        for (let i = 0; i < samplesPerChannel; i++) {
-            left[i]  = pcmData[i * this.channels]     / 32768.0;
-            right[i] = this.channels > 1
-                ? pcmData[i * this.channels + 1] / 32768.0
-                : left[i];  // Mono: duplicate to right channel
-        }
-
-        const now   = performance.now();
-        const gated = this._playScheduled && this._playAtLocalMs !== null && now < this._playAtLocalMs;
-
-        if (gated) {
-            // GATE IS ACTIVE: hold frames in main-thread pre-buffer only.
-            if (this._preBuffer.length < this._preBufferMax) {
-                this._preBuffer.push({ left, right });
-            } else {
-                // Pre-buffer full — drop oldest, keep freshest ~200ms
-                this._preBuffer.shift();
-                this._preBuffer.push({ left, right });
-            }
-            return;
-        }
-
-        // Gate is open (or not set) — route frame to playback engine
-        this._routeFrame(left, right, seqId, timestampUs);
-    }
-
-    /**
-     * Route a single decoded frame to the active playback engine.
-     */
-    _routeFrame(left, right, seqId, timestampUs) {
-        if (this._useWorklet) {
-            if (!this._workletNode) this._startWorkletPlayback();
-            if (this._workletNode) {
-                // Transfer rather than clone the PCM buffers. This keeps bursty
-                // WebSocket delivery from adding main-thread GC pressure.
-                this._workletNode.port.postMessage(
-                    { type: 'frame', left, right },
-                    [left.buffer, right.buffer],
-                );
-                if (!this.isPlaying) this.isPlaying = true;
-            }
-        } else {
-            // Push frame into jitter buffer
-            this.jitterBuffer.push(seqId || 0, timestampUs || 0, left, right);
-
-            // Start the ScriptProcessor playback engine once the buffer has
-            // enough data. On mobile, the AudioContext may be suspended — that's
-            // OK; onaudioprocess won't fire until the context resumes, but the
-            // node must be connected and ready BEFORE the user taps "unlock".
-            if (!this._scriptNode && !this.jitterBuffer.isBuffering) {
-                this._startPlayback();
-            }
+        this._startPlayback();
+        if (this._workletNode) {
+            this._workletNode.port.postMessage(
+                { type: 'frame', ts: tsMs, left, right },
+                [left.buffer, right.buffer],
+            );
+        } else if (this._core) {
+            this._core.push(tsMs, left, right);
         }
     }
 
     /**
-     * Release the sync gate: flush pre-buffered frames to worklet, resume normal flow.
+     * A new stream is starting: drop whatever is left of the previous one.
      */
-    _releaseGate() {
-        this._playScheduled = false;
-        this._playAtLocalMs = null;
-
-        // Flush pre-buffer to worklet in order
-        if (this._preBuffer.length > 0) {
-            console.log(`[AudioPlayer] Flushing ${this._preBuffer.length} pre-buffered frames to worklet`);
-            if (this._useWorklet) {
-                if (!this._workletNode) this._startWorkletPlayback();
-                for (const { left, right } of this._preBuffer) {
-                    if (this._workletNode) {
-                        this._workletNode.port.postMessage(
-                            { type: 'frame', left, right },
-                            [left.buffer, right.buffer],
-                        );
-                    }
-                }
-            } else {
-                // ScriptProcessor path
-                for (const { left, right } of this._preBuffer) {
-                    if (this.jitterBuffer) this.jitterBuffer.push(0, 0, left, right);
-                }
-            }
-            this._preBuffer = [];
-        }
-
-        if (!this.isPlaying) {
-            this._startPlayback();
-        }
+    newStream() {
+        if (this._workletNode) this._workletNode.port.postMessage({ type: 'reset' });
+        if (this._core) this._core.reset();
     }
 
-    /**
-     * Schedule synchronized playback start.
-     * @param {number} localMs - performance.now() timestamp to begin audio output
-     */
-    schedulePlayAt(localMs) {
-        // Reset any previous schedule
-        this._preBuffer = [];
-        this._playAtLocalMs = localMs;
-        this._playScheduled = true;
-        const delay = localMs - performance.now();
-        console.log(`[AudioPlayer] Playback scheduled in ${delay.toFixed(0)}ms`);
-
-        // Release gate at exactly play_at time
-        const timeoutMs = Math.max(0, delay);
-        setTimeout(() => {
-            if (this._playScheduled) {
-                this._releaseGate();
-            }
-        }, timeoutMs);
+    /** Kept for older callers; frames now carry their own play time. */
+    schedulePlayAt() {
+        this.newStream();
     }
 
-    /**
-     * Start continuous audio playback.
-     * Uses AudioWorkletNode if available (preferred), falls back to ScriptProcessorNode.
-     */
+    /** Create the playback node if it doesn't exist yet. */
     _startPlayback() {
-        if (!this.audioContext) return;
-
-        // Don't check this.isPlaying here — on mobile, handleConnected() may
-        // set isPlaying=true but the ScriptProcessor hasn't been created yet.
-        // We need to let the engine start even if the flag says "playing".
+        if (!this.audioContext || this._workletNode || this._scriptNode) return;
         if (this._useWorklet) {
-            if (!this._workletNode) this._startWorkletPlayback();
-        } else {
-            if (!this._scriptNode) this._startScriptProcessorPlayback();
+            try {
+                this._workletNode = new AudioWorkletNode(this.audioContext, 'omnistream-processor', {
+                    numberOfInputs: 0,
+                    outputChannelCount: [2],
+                    processorOptions: { streamRate: this.sampleRate },
+                });
+                this._workletNode.port.onmessage = (event) => {
+                    if (event.data.type === 'stats') this._engineStats = event.data;
+                };
+                this._workletNode.connect(this.gainNode);
+            } catch (e) {
+                console.error('[AudioPlayer] AudioWorkletNode failed, using ScriptProcessor:', e);
+                this._workletNode = null;
+                this._useWorklet = false;
+            }
         }
-    }
+        if (!this._workletNode) this._startScriptProcessor();
 
-    /**
-     * Start playback using AudioWorkletNode (preferred, glitch-free).
-     */
-    _startWorkletPlayback() {
-        try {
-            this._workletBuffered = 0;
-            this._workletUnderruns = 0;
-            this._workletDropped = 0;
-            this._workletBuffering = true;
-            this._workletNode = new AudioWorkletNode(this.audioContext, 'omnistream-processor', {
-                outputChannelCount: [2],
-                processorOptions: {
-                    // ~80ms to start/recover, with a 200ms hard latency ceiling.
-                    targetFrames: Math.ceil(80 / this.frameDurationMs),
-                    maxFrames: Math.ceil(200 / this.frameDurationMs),
-                },
-            });
-
-            // Listen for stats from the worklet thread
-            this._workletNode.port.onmessage = (event) => {
-                if (event.data.type === 'stats') {
-                    this._workletBuffered = event.data.buffered;
-                    this._workletUnderruns = event.data.underruns;
-                    this._workletDropped = event.data.droppedFrames;
-                    this._workletBuffering = event.data.isBuffering;
-                }
-            };
-
-            this._workletNode.connect(this.gainNode);
-            this.isPlaying = true;
-            console.log('[AudioPlayer] Playback started (AudioWorklet mode)');
-        } catch (e) {
-            console.error('[AudioPlayer] WorkletNode creation failed, falling back:', e);
-            this._useWorklet = false;
-            this._startScriptProcessorPlayback();
-        }
-    }
-
-    /**
-     * Start playback using ScriptProcessorNode (deprecated fallback).
-     */
-    _startScriptProcessorPlayback() {
-        // ScriptProcessorNode bufferSize must be a power of 2
-        const scriptBufferSize = 1024;
-
-        this._scriptNode = this.audioContext.createScriptProcessor(
-            scriptBufferSize, 0, this.channels
-        );
-
-        this._scriptNode.onaudioprocess = (event) => {
-            const outputL = event.outputBuffer.getChannelData(0);
-            const outputR = event.outputBuffer.getChannelData(1);
-
-            let samplesWritten = 0;
-
-            // First, consume any residual data from a previous partial frame
-            if (this._residualLeft && this._residualOffset < this._residualLeft.length) {
-                const available = this._residualLeft.length - this._residualOffset;
-                const needed = scriptBufferSize;
-                const toCopy = Math.min(available, needed);
-
-                outputL.set(this._residualLeft.subarray(this._residualOffset, this._residualOffset + toCopy), 0);
-                outputR.set(this._residualRight.subarray(this._residualOffset, this._residualOffset + toCopy), 0);
-                samplesWritten = toCopy;
-                this._residualOffset += toCopy;
-
-                if (this._residualOffset >= this._residualLeft.length) {
-                    this._residualLeft = null;
-                    this._residualRight = null;
-                    this._residualOffset = 0;
-                }
-            }
-
-            // Pull frames from jitter buffer
-            while (samplesWritten < scriptBufferSize && this.jitterBuffer) {
-                const frame = this.jitterBuffer.pull();
-                if (!frame) break;
-
-                const available = frame.left.length;
-                const needed = scriptBufferSize - samplesWritten;
-                const toCopy = Math.min(available, needed);
-
-                outputL.set(frame.left.subarray(0, toCopy), samplesWritten);
-                outputR.set(frame.right.subarray(0, toCopy), samplesWritten);
-                samplesWritten += toCopy;
-
-                // Save residual if frame wasn't fully consumed
-                if (toCopy < available) {
-                    this._residualLeft = frame.left;
-                    this._residualRight = frame.right;
-                    this._residualOffset = toCopy;
-                }
-            }
-
-            // Fill remaining with silence if buffer underrun
-            if (samplesWritten < scriptBufferSize) {
-                outputL.fill(0, samplesWritten);
-                outputR.fill(0, samplesWritten);
-            }
-        };
-
-        this._scriptNode.connect(this.gainNode);
         this.isPlaying = true;
-        console.log('[AudioPlayer] Playback started (ScriptProcessor fallback mode)');
+        this._pushTiming();
+        clearInterval(this._timingTimer);
+        this._timingTimer = setInterval(() => this._pushTiming(), 250);
     }
 
-    /**
-     * Stop playback and clear buffers.
-     */
+    _startScriptProcessor() {
+        const ctx = this.audioContext;
+        this._core = new PlayoutCore(this.sampleRate, ctx.sampleRate);
+        this._scriptNode = ctx.createScriptProcessor(SCRIPT_BUFFER_SIZE, 0, 2);
+        const blockMs = (SCRIPT_BUFFER_SIZE / ctx.sampleRate) * 1000;
+        this._scriptNode.onaudioprocess = (event) => {
+            const playbackTime = typeof event.playbackTime === 'number' && event.playbackTime > 0
+                ? event.playbackTime
+                : ctx.currentTime + SCRIPT_BUFFER_SIZE / ctx.sampleRate;
+            const outL = event.outputBuffer.getChannelData(0);
+            const outR = event.outputBuffer.getChannelData(1);
+            this._core.render(outL, outR, playbackTime);
+
+            // Measure how far ahead we're rendering (needed for the latency report).
+            const serverNow = this._serverNow();
+            if (serverNow !== null && this._ctxToServerMs !== null) {
+                const lead = playbackTime * 1000 + this._ctxToServerMs - serverNow + blockMs;
+                this._renderLeadMs += (Math.max(0, lead) - this._renderLeadMs) * 0.1;
+            }
+            this._engineStats = this._core.stats();
+        };
+        this._scriptNode.connect(this.gainNode);
+    }
+
     stop() {
-        // Stop worklet node if active
         if (this._workletNode) {
             this._workletNode.port.postMessage({ type: 'reset' });
             this._workletNode.disconnect();
             this._workletNode = null;
         }
-        // Stop script processor fallback
         if (this._scriptNode) {
             this._scriptNode.disconnect();
             this._scriptNode = null;
         }
-        if (this.jitterBuffer) {
-            this.jitterBuffer.reset();
-        }
-        this._residualLeft = null;
-        this._residualRight = null;
-        this._residualOffset = 0;
+        this._core = null;
+        clearInterval(this._timingTimer);
+        this._timingTimer = null;
+        this._transits = [];
         this.isPlaying = false;
-        this._playScheduled = false;
-        this._playAtLocalMs = null;
-
         if (this._animFrameId) {
             cancelAnimationFrame(this._animFrameId);
             this._animFrameId = null;
         }
-        console.log('[AudioPlayer] Stopped');
     }
 
     /**
-     * Set playback volume.
      * @param {number} value - 0.0 to 1.0
      */
     setVolume(value) {
         if (this.gainNode) {
             this.gainNode.gain.setTargetAtTime(
-                Math.max(0, Math.min(1, value)),
-                this.audioContext.currentTime,
-                0.02 // Smooth transition
+                Math.max(0, Math.min(1, value)), this.audioContext.currentTime, 0.02,
             );
         }
     }
 
-    /**
-     * Get current stats.
-     */
     getStats() {
-        const jbStats = this.jitterBuffer ? this.jitterBuffer.getStats() : {};
+        const e = this._engineStats;
+        let jitterMs = 0;
+        if (this._transits.length >= 20) {
+            const s = this._transits.slice().sort((a, b) => a - b);
+            jitterMs = Math.round(s[Math.floor(s.length * 0.95)] - s[Math.floor(s.length * 0.5)]);
+        }
         return {
             packets: this.packetsReceived,
-            dropped: this._useWorklet
-                ? this._workletDropped + this.packetsDropped
-                : (jbStats.packetsDropped || this.packetsDropped),
-            bufferSize: this._useWorklet ? this._workletBuffered : (jbStats.bufferedFrames || 0),
-            bufferMs: this._useWorklet
-                ? (this._workletBuffered * this.frameDurationMs)
-                : (jbStats.bufferedMs || 0),
-            targetMs: jbStats.targetMs || 0,
-            jitterMs: jbStats.jitterMs || 0,
-            outOfOrder: jbStats.outOfOrder || 0,
-            isBuffering: this._useWorklet ? this._workletBuffering : (jbStats.isBuffering || false),
+            dropped: this.packetsDropped,
+            gaps: e.underruns || 0,
+            jumps: e.jumps || 0,
+            bufferMs: Math.round(e.bufferedMs || 0),
+            syncErrorMs: e.errorMs || 0,
+            jitterMs,
+            roomDelayMs: this.roomDelayMs,
             isPlaying: this.isPlaying,
             mode: this._useWorklet ? 'worklet' : 'scriptprocessor',
         };

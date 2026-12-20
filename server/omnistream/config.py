@@ -161,6 +161,11 @@ class Settings(BaseSettings):
     sync_heartbeat_interval_ms: int = Field(default=200, description="Sync heartbeat interval")
     clock_sync_interval_s: int = Field(default=2, description="How often clients sync clocks")
     max_drift_before_hard_resync_ms: int = Field(default=500, description="Drift threshold for hard resync")
+    playout_floor_ms: int = Field(
+        default=120,
+        description="Lowest room-wide playout delay. Rises automatically when a listener needs more.",
+    )
+    playout_max_ms: int = Field(default=1000, description="Highest room-wide playout delay")
 
     # --- Paths ---
     media_dir: Path = Field(default=Path("./media"), description="Default media directory")

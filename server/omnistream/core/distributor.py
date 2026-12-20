@@ -80,7 +80,9 @@ class Distributor:
             if client_id in self._clients:
                 self._clients[client_id].channel_id = channel_id
 
-    async def distribute_pcm(self, pcm_data: bytes, channel_id: int = 0) -> None:
+    async def distribute_pcm(
+        self, pcm_data: bytes, channel_id: int = 0, timestamp_us: int | None = None
+    ) -> None:
         """Distribute a PCM audio chunk to all clients on the given channel.
 
         For Phase 1, we send raw PCM over WebSocket. In later phases,
@@ -89,6 +91,8 @@ class Distributor:
         Args:
             pcm_data: Raw PCM audio data (s16le, 48kHz, stereo)
             channel_id: Which channel this audio belongs to
+            timestamp_us: Server time the frame belongs to (defaults to now).
+                Clients play each frame at ``timestamp + room playout delay``.
         """
         if not self._clients:
             return
@@ -96,7 +100,7 @@ class Distributor:
         # Build the packet
         packet = AudioPacket(
             seq_id=self._seq.next(),
-            timestamp_us=server_time_us(),
+            timestamp_us=server_time_us() if timestamp_us is None else timestamp_us,
             channel_id=channel_id,
             payload=pcm_data,
         )

@@ -22,7 +22,8 @@ from omnistream.config import settings
 from omnistream.core.audio_capture import AudioCapture, CaptureMode
 from omnistream.core.connection_registry import ConnectionRegistry
 from omnistream.core.distributor import Distributor
-from omnistream.core.packet import HEADER_SIZE
+from omnistream.core.packet import HEADER_SIZE, server_time_us
+from omnistream.core.playout import MediaClock, PlayoutDelay
 from omnistream.core.room_manager import RoomManager
 from omnistream.core.discovery import DiscoveryBeacon
 from omnistream.core.sync_engine import SyncEngine, server_time_ms
@@ -41,6 +42,8 @@ logger = logging.getLogger(__name__)
 audio_capture = AudioCapture()
 distributor = Distributor()
 sync_engine = SyncEngine()
+media_clock = MediaClock(frame_us=settings.frame_duration_ms * 1000)
+playout = PlayoutDelay(floor_ms=settings.playout_floor_ms, max_ms=settings.playout_max_ms)
 room_manager = RoomManager()
 connection_registry = ConnectionRegistry()
 discovery_beacon = DiscoveryBeacon(api_port=settings.port, room_manager=room_manager)
@@ -62,6 +65,7 @@ async def _stream_audio_loop() -> None:
 
     logger.info("Audio streaming loop started")
     start_time = time.monotonic()
+    media_clock.reset()
 
     try:
         async for pcm_frame in audio_capture.read_frames():
@@ -69,7 +73,9 @@ async def _stream_audio_loop() -> None:
             _playback_position_ms = frame_count * settings.frame_duration_ms
 
             # Distribute this frame to all connected clients
-            await distributor.distribute_pcm(pcm_frame, channel_id=0)
+            await distributor.distribute_pcm(
+                pcm_frame, channel_id=0, timestamp_us=media_clock.stamp(server_time_us())
+            )
 
             # Pace the output to real-time
             # Without pacing, we'd read the entire file instantly
@@ -103,6 +109,7 @@ async def _heartbeat_loop() -> None:
                 playback_position_ms=_playback_position_ms,
                 is_playing=audio_capture.is_running,
             )
+            heartbeat["playout_delay_ms"] = playout.update()
             await distributor.broadcast_json(heartbeat)
             await asyncio.sleep(interval)
     except asyncio.CancelledError:
@@ -211,6 +218,7 @@ def create_app() -> FastAPI:
             },
             "distributor": distributor.get_stats(),
             "sync": sync_engine.get_all_stats(),
+            "playout_delay_ms": playout.current_ms,
             "rooms": room_manager.get_stats(),
         }
 
@@ -352,12 +360,13 @@ def create_app() -> FastAPI:
                 content={"error": str(e)},
             )
 
-        # Broadcast synchronized play_start to ALL clients before starting the loop.
-        # Give clients 2 seconds of lead time so they can buffer and start together.
-        play_at_ms = server_time_ms() + 2000
+        # Tell clients a new stream is starting. Frames carry their own
+        # timestamps, so play_at_ms is only for the UI.
+        play_at_ms = server_time_ms() + playout.current_ms
         await distributor.broadcast_json({
             "type": "play_start",
             "play_at_ms": play_at_ms,
+            "playout_delay_ms": playout.current_ms,
             "source": audio_capture.source,
             "duration_ms": audio_capture.duration_ms,
             "sample_rate": settings.sample_rate,
@@ -458,12 +467,13 @@ def create_app() -> FastAPI:
         except Exception as e:
             return JSONResponse(status_code=400, content={"error": str(e)})
 
-        # Broadcast synchronized play_start to ALL clients before starting the loop.
-        # We give clients 2 seconds of lead time so they can buffer and start together.
-        play_at_ms = server_time_ms() + 2000
+        # Tell clients a new stream is starting. Frames carry their own
+        # timestamps, so play_at_ms is only for the UI.
+        play_at_ms = server_time_ms() + playout.current_ms
         await distributor.broadcast_json({
             "type": "play_start",
             "play_at_ms": play_at_ms,
+            "playout_delay_ms": playout.current_ms,
             "source": audio_capture.source,
             "duration_ms": audio_capture.duration_ms,
             "sample_rate": settings.sample_rate,
@@ -477,6 +487,7 @@ def create_app() -> FastAPI:
             "status": "streaming",
             "source": audio_capture.source,
             "play_at_ms": play_at_ms,
+            "playout_delay_ms": playout.current_ms,
             "duration_ms": audio_capture.duration_ms,
             "frame_size_bytes": settings.pcm_frame_size,
             "sample_rate": settings.sample_rate,
@@ -578,13 +589,12 @@ def create_app() -> FastAPI:
             "audio_authorized": is_audio_member,
         })
 
-        # If audio is already streaming, send a play_start immediately to this new client
-        # so they don't have to wait for the next scheduled play event.
-        # Use a short 500ms lead time so they can pre-buffer and start quickly.
+        # If audio is already streaming, tell the new client so its UI shows it.
         if audio_capture.is_running and is_audio_member:
             await websocket.send_json({
                 "type": "play_start",
-                "play_at_ms": server_time_ms() + 500,
+                "play_at_ms": server_time_ms() + playout.current_ms,
+                "playout_delay_ms": playout.current_ms,
                 "source": audio_capture.source,
                 "duration_ms": audio_capture.duration_ms,
                 "sample_rate": settings.sample_rate,
@@ -626,6 +636,10 @@ def create_app() -> FastAPI:
                             "server_time": server_time_ms(),
                             "client_time": msg.get("client_time"),
                         })
+                    elif msg_type == "latency_report":
+                        # How much delay this client needs to play without gaps
+                        # (network jitter + audio buffer + headphone delay).
+                        playout.report(client_id, msg.get("need_ms"))
                     elif msg_type == "subscribe":
                         channel_id = msg.get("channel_id", 0)
                         await distributor.set_client_channel(client_id, channel_id)
@@ -646,6 +660,7 @@ def create_app() -> FastAPI:
         finally:
             await distributor.remove_client(client_id)
             sync_engine.unregister_client(client_id)
+            playout.remove(client_id)
             # Unlink from room system
             unregistered_user = connection_registry.unregister(client_id)
             if unregistered_user:
