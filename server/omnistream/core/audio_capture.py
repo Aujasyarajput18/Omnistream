@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import shutil
 import subprocess
 from enum import Enum
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from omnistream.config import settings
+from omnistream.utils import native_capture
 from omnistream.utils.platform import get_system_audio_ffmpeg_args, get_platform_info, SystemAudioError
 
 logger = logging.getLogger(__name__)
@@ -135,6 +137,12 @@ class AudioCapture:
         self._process: asyncio.subprocess.Process | None = None
         self._source: str | None = None
         self._mode: CaptureMode = CaptureMode.FILE
+        # How system audio is captured: "native" (macOS ScreenCaptureKit
+        # helper) or "ffmpeg" (BlackHole / PulseAudio / DirectShow).
+        self._backend: str = ""
+        self._cmd: list[str] = []
+        # Why the native helper couldn't be used (shown to the host).
+        self.native_problem: str | None = None
         self._running = False
         self._duration_ms: int = 0
 
@@ -145,6 +153,10 @@ class AudioCapture:
     @property
     def source(self) -> str | None:
         return self._source
+
+    @property
+    def backend(self) -> str:
+        return self._backend
 
     @property
     def capture_mode(self) -> CaptureMode:
@@ -183,16 +195,33 @@ class AudioCapture:
             self._duration_ms = 0  # System audio is infinite/live
             self._source = "System Audio Output"
 
-            # Check platform readiness
-            info = get_platform_info()
-            if not info["system_audio_supported"]:
-                raise AudioCaptureError(
-                    f"System audio capture not available.\n\n{info['instructions']}"
-                )
+            cmd: list[str] = []
+            self.native_problem = None
+            # macOS: capture the Mac's sound directly. Lower latency than
+            # ffmpeg (which also drops samples) and no BlackHole needed.
+            if native_capture.supported():
+                binary = await native_capture.ensure_built()
+                if binary is None:
+                    self.native_problem = (
+                        "Install Xcode Command Line Tools (xcode-select --install) "
+                        "to capture without BlackHole."
+                    )
+                elif await native_capture.check_permission(binary):
+                    cmd = [str(binary)]
+                    self._backend = "native"
+                else:
+                    self.native_problem = native_capture.PERMISSION_HELP
 
-            cmd = _build_ffmpeg_command(source, CaptureMode.SYSTEM)
+            if not cmd:
+                info = get_platform_info()
+                if not info["system_audio_supported"]:
+                    detail = self.native_problem or info["instructions"]
+                    raise AudioCaptureError(f"System audio capture not available.\n\n{detail}")
+                cmd = _build_ffmpeg_command(source, CaptureMode.SYSTEM)
+                self._backend = "ffmpeg"
         else:
             self._mode = CaptureMode.FILE
+            self._backend = "ffmpeg"
 
             # Validate source exists if it's a local file
             if not source.startswith(("http://", "https://", "rtsp://")):
@@ -207,6 +236,7 @@ class AudioCapture:
 
         logger.info("Starting audio capture [%s]: %s", self._mode.value, " ".join(cmd))
 
+        self._cmd = cmd
         self._process = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -230,12 +260,27 @@ class AudioCapture:
         frame_size = settings.pcm_frame_size
         buffer = bytearray()
 
+        restarts: list[float] = []
         try:
             while self._running:
-                # Read from FFmpeg stdout in chunks
+                # Read from the capture process's stdout in chunks
                 chunk = await self._process.stdout.read(frame_size * 4)
                 if not chunk:
-                    # FFmpeg finished (end of file or error)
+                    # Live native capture can end on a macOS hiccup; bring it
+                    # back (at most 3 times a minute) instead of going silent.
+                    if self._running and self._backend == "native":
+                        now = time.monotonic()
+                        restarts = [t for t in restarts if now - t < 60] + [now]
+                        if len(restarts) <= 3:
+                            await self._log_exit()
+                            logger.warning("Restarting native capture")
+                            self._process = await asyncio.create_subprocess_exec(
+                                *self._cmd,
+                                stdout=asyncio.subprocess.PIPE,
+                                stderr=asyncio.subprocess.PIPE,
+                            )
+                            continue
+                    # File finished, or the capture process failed
                     break
 
                 buffer.extend(chunk)
@@ -249,8 +294,30 @@ class AudioCapture:
             logger.info("Audio capture read cancelled")
             raise
         finally:
+            ended_on_its_own = self._running
             self._running = False
             logger.info("Audio capture stream ended")
+            if ended_on_its_own and self._process is not None:
+                await self._log_exit()
+
+    async def _log_exit(self) -> None:
+        """Log why the capture process ended (exit code and its last words)."""
+        proc = self._process
+        if proc is None:
+            return
+        try:
+            code = await asyncio.wait_for(proc.wait(), timeout=1.0)
+        except asyncio.TimeoutError:
+            return
+        err = ""
+        if proc.stderr is not None:
+            try:
+                err = (await asyncio.wait_for(proc.stderr.read(), timeout=0.5)).decode(
+                    errors="replace").strip()[-400:]
+            except asyncio.TimeoutError:
+                pass
+        logger.log(logging.INFO if code == 0 else logging.WARNING,
+                   "Capture process exited with code %s%s", code, f": {err}" if err else "")
 
     async def stop(self) -> None:
         """Stop the FFmpeg process."""

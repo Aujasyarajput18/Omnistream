@@ -186,6 +186,15 @@
                 // Ready to capture
                 els.btnSystemAudio.style.display = 'flex';
                 if (els.systemAudioSetup) els.systemAudioSetup.style.display = 'none';
+                // Already capturing (page reloaded, or started elsewhere)?
+                const state = await fetch(`${baseUrl}/api/media/state`).then((r) => r.json()).catch(() => null);
+                if (state && state.is_playing && state.mode === 'system') {
+                    const btnText = els.btnSystemAudio.querySelector('.btn-text');
+                    if (btnText) btnText.textContent = 'Live: stop capturing';
+                    els.btnSystemAudio.classList.add('is-live');
+                    els.btnSystemAudio.dataset.live = 'true';
+                    watchSystemAudio('');
+                }
             } else {
                 // Show setup instructions
                 if (els.systemAudioSetup) {
@@ -202,36 +211,110 @@
         }
     }
 
+    let systemAudioWatch = null;
+
+    function setSystemAudioNote(text, kind = '') {
+        const note = $('#system-audio-note');
+        if (!note) return;
+        note.hidden = !text;
+        note.textContent = text || '';
+        note.className = `upload-status${kind ? ' ' + kind : ''}`;
+    }
+
+    /** While capturing, warn if the server hears only silence. */
+    function watchSystemAudio(routeMessage) {
+        clearInterval(systemAudioWatch);
+        let warned = false;
+        systemAudioWatch = setInterval(async () => {
+            try {
+                const state = await fetch(`${baseUrl}/api/media/state`).then((r) => r.json());
+                if (!state.is_playing || state.mode !== 'system') {
+                    clearInterval(systemAudioWatch);
+                    resetSystemAudioButton();
+                    return;
+                }
+                if (typeof state.capture_rate === 'number' && state.capture_rate < 0.97) {
+                    warned = true;
+                    setSystemAudioNote(
+                        `This Mac is capturing audio slower than real time (${Math.round(state.capture_rate * 100)}%), ` +
+                        'so listeners will hear breaks. ' + (state.backend === 'native'
+                            ? 'Close other heavy apps, or restart OmniStream.'
+                            : 'Allow Screen & System Audio Recording for the app running OmniStream ' +
+                              '(System Settings → Privacy & Security) so it can capture without BlackHole, then restart it.'),
+                        'is-warning',
+                    );
+                } else if (state.capture_silent && !warned) {
+                    warned = true;
+                    setSystemAudioNote(
+                        "OmniStream isn't hearing anything. Play something on this Mac" +
+                        (state.backend === 'native'
+                            ? ' and check its volume is up.'
+                            : ', and check that its sound output (Control Centre → Sound) is the Multi-Output Device.'),
+                        'is-warning',
+                    );
+                } else if (!state.capture_silent && warned) {
+                    warned = false;
+                    setSystemAudioNote(routeMessage || '');
+                }
+            } catch (_) { /* server restarting; try again next tick */ }
+        }, 2000);
+    }
+
+    function resetSystemAudioButton() {
+        const btnText = els.btnSystemAudio.querySelector('.btn-text');
+        if (btnText) btnText.textContent = 'Capture system audio';
+        els.btnSystemAudio.classList.remove('is-live');
+        els.btnSystemAudio.dataset.live = '';
+        els.btnSystemAudio.disabled = false;
+    }
+
+    async function toggleSystemAudio() {
+        if (!els.btnSystemAudio) return;
+        if (els.btnSystemAudio.dataset.live) {
+            setLoading(els.btnSystemAudio, true);
+            try { await fetch(`${baseUrl}/api/media/stop`, { method: 'POST' }); } catch (_) {}
+            setLoading(els.btnSystemAudio, false);
+            clearInterval(systemAudioWatch);
+            resetSystemAudioButton();
+            setSystemAudioNote('Stopped.');
+            return;
+        }
+        await startSystemAudio();
+    }
+
     async function startSystemAudio() {
         if (!els.btnSystemAudio) return;
         const btnText = els.btnSystemAudio.querySelector('.btn-text');
-        const btnLoader = els.btnSystemAudio.querySelector('.btn-loader');
-        els.btnSystemAudio.disabled = true;
-        if (btnText) btnText.textContent = 'Connecting...';
-        if (btnLoader) btnLoader.hidden = false;
+        setLoading(els.btnSystemAudio, true);
+        setSystemAudioNote('');
 
         try {
             const resp = await fetch(`${baseUrl}/api/media/load?source=system`, { method: 'POST' });
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
 
-            // Success — update button
-            if (btnText) btnText.textContent = 'Capturing system audio (live)';
+            setLoading(els.btnSystemAudio, false);
+            if (btnText) btnText.textContent = 'Live: stop capturing';
             els.btnSystemAudio.classList.add('is-live');
-            els.btnSystemAudio.disabled = false;
-            if (btnLoader) btnLoader.hidden = true;
+            els.btnSystemAudio.dataset.live = 'true';
 
-            // Also update player if on that screen
+            // macOS: the server may have switched the sound output so it can
+            // hear the Mac. Say what happened, or what the host must do.
+            const route = data.output_route;
+            const routeMessage = route ? route.message : '';
+            if (route && !route.ok) setSystemAudioNote(route.message, 'is-warning');
+            else setSystemAudioNote(routeMessage);
+            watchSystemAudio(route && route.ok ? routeMessage : '');
+
             if (els.npTitle) els.npTitle.textContent = 'System Audio';
             if (els.npSource) els.npSource.textContent = 'Capturing whatever is playing on this device';
+
         } catch (e) {
-            els.btnSystemAudio.disabled = false;
-            if (btnText) btnText.textContent = 'Capture system audio';
-            if (btnLoader) btnLoader.hidden = true;
-            // Show error
+            setLoading(els.btnSystemAudio, false);
+            resetSystemAudioButton();
             if (els.systemAudioSetup) {
                 els.systemAudioSetup.style.display = 'block';
-                if (els.setupStepsText) els.setupStepsText.textContent = `Error: ${e.message}\n\nmacOS needs BlackHole installed:\n  brew install blackhole-2ch`;
+                if (els.setupStepsText) els.setupStepsText.textContent = e.message;
             }
         }
     }
@@ -832,6 +915,16 @@
             player.newStream();
         }
 
+        // The host's Mac already plays system audio itself. Playing the stream
+        // here too would double it and feed back into the capture.
+        if (player) {
+            const echo = Boolean(hostSecret) && msg.mode === 'system';
+            player.setEchoMute(echo);
+            if (echo && els.npSource) {
+                els.npSource.textContent = 'Muted on this computer: it already plays the sound.';
+            }
+        }
+
         // After delay, update UI to playing
         setTimeout(() => {
             if (els.npStatusIcon) els.npStatusIcon.textContent = '';
@@ -1019,9 +1112,9 @@
      */
     function sendLatencyReport() {
         if (!player || !ws || ws.readyState !== WebSocket.OPEN) return;
-        const need = player.getLatencyNeed();
-        if (need === null) return;
-        ws.send(JSON.stringify({ type: 'latency_report', need_ms: need }));
+        const report = player.getLatencyNeed();
+        if (report === null) return;
+        ws.send(JSON.stringify({ type: 'latency_report', ...report }));
     }
 
     function renderHeadphoneDelay() {
@@ -1296,7 +1389,7 @@
 
         // System audio button
         if (els.btnSystemAudio) {
-            els.btnSystemAudio.addEventListener('click', startSystemAudio);
+            els.btnSystemAudio.addEventListener('click', toggleSystemAudio);
         }
 
         // Media upload (drag-drop + file picker)

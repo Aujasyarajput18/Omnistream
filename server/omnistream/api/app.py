@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
 import json
 import logging
 import shutil
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -34,6 +36,8 @@ from omnistream.api.routes_rooms import (
     set_distributor,
     set_stream_state_provider,
 )
+from omnistream.utils import native_capture
+from omnistream.utils.macos_audio import OutputRouter
 from omnistream.utils.platform import get_platform_info
 
 logger = logging.getLogger(__name__)
@@ -54,11 +58,49 @@ _heartbeat_task: asyncio.Task | None = None
 
 # Playback position tracking (milliseconds since stream start)
 _playback_position_ms: int = 0
+# Consecutive silent frames from system-audio capture (see _is_silent).
+_silent_frames: int = 0
+SILENCE_WARN_FRAMES = 150  # 3 s of 20 ms frames
+# Live capture speed as a fraction of real time, measured over ~5 s windows.
+# Below ~0.97 listeners run out of audio (e.g. mismatched sample rates on macOS).
+_capture_rate: float | None = None
+# macOS: switches the sound output to reach BlackHole while capturing.
+output_router = OutputRouter()
+
+
+def _is_silent(pcm_frame: bytes, threshold: int = 8) -> bool:
+    """True if every sample in an s16le frame is within ±threshold of zero."""
+    samples = array.array("h")
+    samples.frombytes(pcm_frame[: len(pcm_frame) - len(pcm_frame) % 2])
+    return max(samples, default=0) <= threshold and -min(samples, default=0) <= threshold
+
+
+def _route_output_for(source: str) -> dict | None:
+    """Make sure system-audio capture can hear the Mac; undo it otherwise.
+
+    Call after capture has started. Only the BlackHole path needs the Mac's
+    output switched; the native helper hears the Mac directly.
+    """
+    if source.lower() != "system" or audio_capture.backend != "ffmpeg":
+        output_router.restore()
+        if audio_capture.backend == "native":
+            return {"ok": True, "changed": False, "output": "", "native": True,
+                    "message": "Capturing the Mac's sound directly. "
+                               "Volume keys work, no BlackHole needed."}
+        return None
+    if sys.platform != "darwin":
+        return None
+    result = output_router.ensure_routed()
+    note = audio_capture.native_problem
+    if note and result.ok:
+        result.message += f" For lower latency without BlackHole: {note}"
+    return {"ok": result.ok, "changed": result.changed, "output": result.output,
+            "message": result.message}
 
 
 async def _stream_audio_loop() -> None:
     """Main audio streaming loop: read PCM frames → distribute to clients."""
-    global _playback_position_ms
+    global _playback_position_ms, _silent_frames, _capture_rate
     frame_duration = settings.frame_duration_ms / 1000.0  # 0.02 seconds
     frame_count = 0
     _playback_position_ms = 0
@@ -66,11 +108,29 @@ async def _stream_audio_loop() -> None:
     logger.info("Audio streaming loop started")
     start_time = time.monotonic()
     media_clock.reset()
+    _silent_frames = 0
+    _capture_rate = None
+    window_start: float | None = None  # set at the first frame, not at startup
+    window_frames = 0
 
     try:
         async for pcm_frame in audio_capture.read_frames():
             frame_count += 1
             _playback_position_ms = frame_count * settings.frame_duration_ms
+            if audio_capture.capture_mode == CaptureMode.SYSTEM:
+                _silent_frames = _silent_frames + 1 if _is_silent(pcm_frame) else 0
+                if window_start is None:
+                    window_start = time.monotonic()
+                window_frames += 1
+                if window_frames >= 250:  # ~5 s
+                    now = time.monotonic()
+                    _capture_rate = window_frames * frame_duration / (now - window_start)
+                    if _capture_rate < 0.97:
+                        logger.warning(
+                            "System capture is running at %.0f%% of real time; "
+                            "listeners will hear breaks", _capture_rate * 100,
+                        )
+                    window_start, window_frames = now, 0
 
             # Distribute this frame to all connected clients
             await distributor.distribute_pcm(
@@ -146,9 +206,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except Exception as e:
             logger.error("Auto-play failed: %s", e)
 
+    # Build the native macOS capture helper now, so the first "Capture
+    # system audio" press doesn't wait for the compiler.
+    native_build = (
+        asyncio.create_task(native_capture.ensure_built()) if native_capture.supported() else None
+    )
+
     yield
 
     # Shutdown
+    if native_build is not None and not native_build.done():
+        native_build.cancel()
     await discovery_beacon.stop()
     if _heartbeat_task is not None:
         _heartbeat_task.cancel()
@@ -163,6 +231,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except asyncio.CancelledError:
             pass
     await audio_capture.stop()
+    output_router.restore()
     logger.info("OmniStream stopped")
 
 
@@ -219,6 +288,7 @@ def create_app() -> FastAPI:
             "distributor": distributor.get_stats(),
             "sync": sync_engine.get_all_stats(),
             "playout_delay_ms": playout.current_ms,
+            "playout_needs": {cid[:8]: d for cid, d in playout.details.items()},
             "rooms": room_manager.get_stats(),
         }
 
@@ -232,6 +302,15 @@ def create_app() -> FastAPI:
             capture_method: Which method will be used (blackhole, pulse, dshow)
         """
         info = get_platform_info()
+        if native_capture.can_build():
+            # macOS 13+: captured directly, no BlackHole needed.
+            return {
+                "supported": True,
+                "setup_required": False,
+                "capture_method": "native",
+                "os": info.get("os", "unknown"),
+                "instructions": native_capture.PERMISSION_HELP,
+            }
         return {
             "supported": info.get("system_audio_supported", False),
             "setup_required": info.get("setup_required", True),
@@ -355,10 +434,12 @@ def create_app() -> FastAPI:
         try:
             await audio_capture.start(source)
         except Exception as e:
+            output_router.restore()
             return JSONResponse(
                 status_code=400,
                 content={"error": str(e)},
             )
+        route = _route_output_for(source)
 
         # Tell clients a new stream is starting. Frames carry their own
         # timestamps, so play_at_ms is only for the UI.
@@ -368,6 +449,7 @@ def create_app() -> FastAPI:
             "play_at_ms": play_at_ms,
             "playout_delay_ms": playout.current_ms,
             "source": audio_capture.source,
+            "mode": audio_capture.capture_mode.value,
             "duration_ms": audio_capture.duration_ms,
             "sample_rate": settings.sample_rate,
             "channels": settings.channels,
@@ -380,6 +462,7 @@ def create_app() -> FastAPI:
             "status": "streaming",
             "source": audio_capture.source,
             "mode": audio_capture.capture_mode.value,
+            "output_route": route,
             "duration_ms": audio_capture.duration_ms,
             "frame_size_bytes": settings.pcm_frame_size,
             "sample_rate": settings.sample_rate,
@@ -398,6 +481,7 @@ def create_app() -> FastAPI:
                 pass
             _stream_task = None
         await audio_capture.stop()
+        output_router.restore()
         return {"status": "stopped"}
 
     @app.get("/api/media/state")
@@ -407,6 +491,15 @@ def create_app() -> FastAPI:
             "source": audio_capture.source,
             "mode": audio_capture.capture_mode.value,
             "duration_ms": audio_capture.duration_ms,
+            "backend": audio_capture.backend,
+            # System capture has heard only silence for a while: usually the
+            # Mac's sound isn't going to BlackHole, or nothing is playing.
+            "capture_silent": (
+                audio_capture.is_running
+                and audio_capture.capture_mode == CaptureMode.SYSTEM
+                and _silent_frames >= SILENCE_WARN_FRAMES
+            ),
+            "capture_rate": round(_capture_rate, 3) if _capture_rate is not None else None,
         }
 
     @app.post("/api/media/upload")
@@ -465,7 +558,9 @@ def create_app() -> FastAPI:
         try:
             await audio_capture.start(source)
         except Exception as e:
+            output_router.restore()
             return JSONResponse(status_code=400, content={"error": str(e)})
+        _route_output_for(source)
 
         # Tell clients a new stream is starting. Frames carry their own
         # timestamps, so play_at_ms is only for the UI.
@@ -475,6 +570,7 @@ def create_app() -> FastAPI:
             "play_at_ms": play_at_ms,
             "playout_delay_ms": playout.current_ms,
             "source": audio_capture.source,
+            "mode": audio_capture.capture_mode.value,
             "duration_ms": audio_capture.duration_ms,
             "sample_rate": settings.sample_rate,
             "channels": settings.channels,
@@ -517,7 +613,9 @@ def create_app() -> FastAPI:
 
         try:
             await audio_capture.start_system_capture()
+            route = _route_output_for("system")
         except Exception as e:
+            output_router.restore()
             return JSONResponse(
                 status_code=400,
                 content={"error": str(e)},
@@ -529,6 +627,7 @@ def create_app() -> FastAPI:
             "status": "streaming",
             "source": audio_capture.source,
             "mode": "system",
+            "output_route": route,
             "message": "Capturing system audio output. Play something on this device!",
         }
 
@@ -596,6 +695,7 @@ def create_app() -> FastAPI:
                 "play_at_ms": server_time_ms() + playout.current_ms,
                 "playout_delay_ms": playout.current_ms,
                 "source": audio_capture.source,
+                "mode": audio_capture.capture_mode.value,
                 "duration_ms": audio_capture.duration_ms,
                 "sample_rate": settings.sample_rate,
                 "channels": settings.channels,
@@ -639,7 +739,18 @@ def create_app() -> FastAPI:
                     elif msg_type == "latency_report":
                         # How much delay this client needs to play without gaps
                         # (network jitter + audio buffer + headphone delay).
-                        playout.report(client_id, msg.get("need_ms"))
+                        detail = {
+                            k: msg[k] for k in
+                            ("transit_ms", "lead_ms", "headphone_ms", "engine", "gaps")
+                            if isinstance(msg.get(k), (int, float, str))
+                        }
+                        previous = playout.report(client_id, msg.get("need_ms"), detail=detail)
+                        need = msg.get("need_ms")
+                        if isinstance(need, (int, float)) and (
+                            previous is None or abs(need - previous) >= 20
+                        ):
+                            logger.info("Client %s needs %s ms delay %s",
+                                        client_id[:8], round(need), detail)
                     elif msg_type == "subscribe":
                         channel_id = msg.get("channel_id", 0)
                         await distributor.set_client_channel(client_id, channel_id)

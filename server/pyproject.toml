@@ -49,6 +49,9 @@ omnistream = "omnistream.__main__:main"
 where = ["."]
 include = ["omnistream*"]
 
+[tool.setuptools.package-data]
+omnistream = ["native/*.swift"]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100

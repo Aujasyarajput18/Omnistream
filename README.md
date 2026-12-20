@@ -90,13 +90,15 @@ The terminal prints the server URL. Open it on your laptop to access the host da
 
 Stream whatever is playing on your laptop — Spotify, a movie, YouTube — not just files.
 
-**macOS** — requires BlackHole (free virtual audio driver):
+**macOS 13 or newer**: no extra software. Click "Capture system audio" on the dashboard. The first time, macOS asks to allow **Screen & System Audio Recording** for the app running OmniStream (Terminal, iTerm, …). Allow it in System Settings → Privacy & Security, then restart OmniStream. OmniStream builds a small capture helper with Xcode Command Line Tools on first run (`xcode-select --install` if you don't have them).
+
+**Older macOS, or without that permission**: OmniStream falls back to BlackHole (a free virtual audio driver):
 
 ```bash
 brew install blackhole-2ch
 ```
 
-Open Audio MIDI Setup, create a Multi-Output Device with your speakers and BlackHole 2ch, and set it as your Sound Output. Then click "Capture System Audio" on the dashboard.
+Open Audio MIDI Setup and create a Multi-Output Device with your speakers and BlackHole 2ch. OmniStream switches the Mac's output to it while capturing and back when you stop. This path has more delay and can drop audio, so prefer the one above.
 
 **Linux** — works automatically via PulseAudio or PipeWire. No setup needed.
 
@@ -212,7 +214,7 @@ mypy omnistream/
 
 **Choppy audio** — caused by WiFi packet loss. Move closer to the router. The jitter buffer handles brief spikes but sustained loss above 5% will cause gaps.
 
-**System audio not working (macOS)** — install BlackHole (`brew install blackhole-2ch`) and configure a Multi-Output Device in Audio MIDI Setup.
+**System audio not working (macOS)**: check System Settings → Privacy & Security → Screen & System Audio Recording is on for the app running OmniStream, then restart it. The host dashboard says which capture method is in use.
 
 **System audio not working (Windows)** — enable Stereo Mix in Sound Settings → More sound settings → Recording tab.
 

@@ -12,7 +12,7 @@
  */
 
 const SCRIPT_BUFFER_SIZE = 1024;      // ScriptProcessor block (~21 ms)
-const TRANSIT_WINDOW = 250;           // packets kept for jitter stats (~5 s)
+const TRANSIT_WINDOW = 500;           // packets kept for jitter stats (~10 s)
 const NEED_MARGIN_MS = 25;            // safety margin on top of measured need
 
 class OmniAudioPlayer {
@@ -74,7 +74,7 @@ class OmniAudioPlayer {
         // engine on the main thread.
         if (this.audioContext.audioWorklet) {
             try {
-                await this.audioContext.audioWorklet.addModule('js/playout-engine.js?v=0.6.0');
+                await this.audioContext.audioWorklet.addModule('js/playout-engine.js?v=0.7.0');
                 this._useWorklet = true;
             } catch (e) {
                 console.warn('[AudioPlayer] AudioWorklet unavailable, using ScriptProcessor:', e.message);
@@ -83,6 +83,9 @@ class OmniAudioPlayer {
 
         this.gainNode = this.audioContext.createGain();
         this.gainNode.gain.value = 0.8;
+        // Separate gain so muting for echo doesn't touch the volume slider.
+        this.echoGain = this.audioContext.createGain();
+        this.echoGain.connect(this.gainNode);
         this.analyser = this.audioContext.createAnalyser();
         this.analyser.fftSize = 256;
         this.analyser.smoothingTimeConstant = 0.8;
@@ -196,15 +199,24 @@ class OmniAudioPlayer {
 
     /**
      * Delay this device needs so no audio arrives too late to play:
-     * headphone delay + network transit (95th percentile) + render lead.
-     * Reported to the server, which sets the room delay to the largest need.
-     * @returns {number|null}
+     * headphone delay + network transit (95th percentile over ~10 s) + render
+     * lead. Reported to the server, which sets the room delay to the largest
+     * need. Includes the parts so the server can show what the delay is made of.
+     * @returns {{need_ms: number, transit_ms: number, lead_ms: number,
+     *            headphone_ms: number, engine: string, gaps: number}|null}
      */
     getLatencyNeed() {
         if (this._transits.length < 20) return null;
         const sorted = this._transits.slice().sort((a, b) => a - b);
-        const p95 = sorted[Math.floor(sorted.length * 0.95)];
-        return Math.round(this.headphoneDelayMs + Math.max(0, p95) + this._renderLeadMs + NEED_MARGIN_MS);
+        const transit = Math.max(0, sorted[Math.floor(sorted.length * 0.95)]);
+        return {
+            need_ms: Math.round(this.headphoneDelayMs + transit + this._renderLeadMs + NEED_MARGIN_MS),
+            transit_ms: Math.round(transit),
+            lead_ms: Math.round(this._renderLeadMs),
+            headphone_ms: this.headphoneDelayMs,
+            engine: this._useWorklet ? 'worklet' : 'script',
+            gaps: this._engineStats.underruns || 0,
+        };
     }
 
     /**
@@ -310,7 +322,7 @@ class OmniAudioPlayer {
                 this._workletNode.port.onmessage = (event) => {
                     if (event.data.type === 'stats') this._engineStats = event.data;
                 };
-                this._workletNode.connect(this.gainNode);
+                this._workletNode.connect(this.echoGain);
             } catch (e) {
                 console.error('[AudioPlayer] AudioWorkletNode failed, using ScriptProcessor:', e);
                 this._workletNode = null;
@@ -346,7 +358,7 @@ class OmniAudioPlayer {
             }
             this._engineStats = this._core.stats();
         };
-        this._scriptNode.connect(this.gainNode);
+        this._scriptNode.connect(this.echoGain);
     }
 
     stop() {
@@ -368,6 +380,11 @@ class OmniAudioPlayer {
             cancelAnimationFrame(this._animFrameId);
             this._animFrameId = null;
         }
+    }
+
+    /** Silence this device's output (used on the host during system capture). */
+    setEchoMute(muted) {
+        if (this.echoGain) this.echoGain.gain.value = muted ? 0 : 1;
     }
 
     /**
@@ -417,17 +434,28 @@ class OmniAudioPlayer {
         const barRgb = getComputedStyle(document.documentElement)
             .getPropertyValue('--viz-rgb').trim() || '236, 233, 225';
 
-        const draw = () => {
+        // Phones on plain HTTP play audio on the main thread (ScriptProcessor),
+        // so drawing must stay cheap: ~30 fps there, and only resize the
+        // canvas when its box actually changes (resizing reallocates it).
+        const minFrameMs = this._useWorklet ? 0 : 33;
+        let lastDraw = 0;
+        let width = 0;
+        let height = 0;
+
+        const draw = (now) => {
             this._animFrameId = requestAnimationFrame(draw);
+            if (now - lastDraw < minFrameMs) return;
+            lastDraw = now;
 
-            // Resize canvas to container
             const rect = canvas.parentElement.getBoundingClientRect();
-            canvas.width = rect.width * window.devicePixelRatio;
-            canvas.height = rect.height * window.devicePixelRatio;
-            ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
-
-            const width = rect.width;
-            const height = rect.height;
+            const dpr = window.devicePixelRatio || 1;
+            if (rect.width !== width || rect.height !== height) {
+                width = rect.width;
+                height = rect.height;
+                canvas.width = Math.round(width * dpr);
+                canvas.height = Math.round(height * dpr);
+            }
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
             this.analyser.getByteFrequencyData(dataArray);
 
@@ -447,8 +475,6 @@ class OmniAudioPlayer {
                 ctx.fillStyle = `rgba(${barRgb}, ${0.25 + value * 0.6})`;
                 ctx.fillRect(x + barGap / 2, y, barWidth - barGap, barHeight);
             }
-
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
         };
 
         draw();

@@ -60,8 +60,11 @@ class PlayoutDelay:
     """Decides the room-wide playout delay from what each client reports.
 
     Increases apply at once (a listener who can't keep up hears gaps until
-    the delay grows). Decreases are gradual, so connected clients can follow by
-    imperceptibly speeding up instead of skipping audio.
+    the delay grows), plus a little headroom: every increase makes every
+    listener insert a short silence to fall back, so the room shouldn't climb
+    again for each small wobble in someone's network. Decreases are gradual and
+    stop a little above the need, so connected clients follow by imperceptibly
+    speeding up instead of skipping audio.
     """
 
     def __init__(
@@ -71,13 +74,18 @@ class PlayoutDelay:
         step_ms: int = 10,
         decrease_per_s: float = 4.0,
         report_ttl_s: float = 15.0,
+        headroom_ms: int = 20,
+        hold_ms: int = 10,
     ) -> None:
         self.floor_ms = floor_ms
         self.max_ms = max_ms
         self.step_ms = step_ms
         self.decrease_per_s = decrease_per_s
         self.report_ttl_s = report_ttl_s
+        self.headroom_ms = headroom_ms
+        self.hold_ms = hold_ms
         self._reports: dict[str, tuple[float, float]] = {}  # client -> (need_ms, when)
+        self.details: dict[str, dict] = {}  # client -> last report's breakdown (diagnostics)
         self._current = float(floor_ms)
         self._last_update: float | None = None
 
@@ -85,15 +93,29 @@ class PlayoutDelay:
     def current_ms(self) -> int:
         return int(round(self._current))
 
-    def report(self, client_id: str, need_ms: float, now: float | None = None) -> None:
-        """Record how much delay ``client_id`` needs to play without gaps."""
-        if not isinstance(need_ms, (int, float)) or not math.isfinite(need_ms):
-            return
+    def report(
+        self, client_id: str, need_ms: float, now: float | None = None,
+        detail: dict | None = None,
+    ) -> float | None:
+        """Record how much delay ``client_id`` needs to play without gaps.
+
+        Returns the previous need for this client (None if new), so callers
+        can log big changes.
+        """
+        if isinstance(need_ms, bool) or not isinstance(need_ms, (int, float)):
+            return None
+        if not math.isfinite(need_ms):
+            return None
         need = max(0.0, min(float(need_ms), float(self.max_ms)))
+        previous = self._reports.get(client_id)
         self._reports[client_id] = (need, time.monotonic() if now is None else now)
+        if detail is not None:
+            self.details[client_id] = {"need_ms": round(need), **detail}
+        return previous[0] if previous else None
 
     def remove(self, client_id: str) -> None:
         self._reports.pop(client_id, None)
+        self.details.pop(client_id, None)
 
     def target_ms(self, now: float | None = None) -> int:
         """The delay the room should move towards right now."""
@@ -114,10 +136,16 @@ class PlayoutDelay:
         stale = [cid for cid, (_, when) in self._reports.items() if now - when > self.report_ttl_s]
         for cid in stale:
             del self._reports[cid]
+            self.details.pop(cid, None)
 
         target = self.target_ms(now)
-        if target >= self._current:
-            self._current = float(target)
+        if target > self._current:
+            self._current = float(min(target + self.headroom_ms, self.max_ms))
         else:
-            self._current = max(float(target), self._current - self.decrease_per_s * elapsed)
+            # Settle a little above the need (none above the floor itself).
+            rest = float(target)
+            if target > self.floor_ms:
+                rest = min(rest + self.hold_ms, float(self.max_ms))
+            if self._current > rest:
+                self._current = max(rest, self._current - self.decrease_per_s * elapsed)
         return self.current_ms

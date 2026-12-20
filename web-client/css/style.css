@@ -277,6 +277,7 @@ fieldset { border: 0; min-width: 0; }
 
 /* Live capture: the button turns into an on-air indicator. */
 .btn.is-live { background: transparent; color: var(--text-primary); border-color: var(--live); }
+.btn.is-live:hover:not(:disabled) { background: var(--surface-2); }
 .btn.is-live::before {
     content: "";
     width: 8px;
@@ -469,6 +470,7 @@ fieldset { border: 0; min-width: 0; }
 .drop-formats { margin-top: 4px; font-size: 13px; color: var(--text-tertiary); }
 
 .upload-status { font-size: 14px; color: var(--text-secondary); }
+.upload-status.is-warning { color: var(--warning); }
 
 #btn-host-connect-stream { margin-top: 4px; }
 
