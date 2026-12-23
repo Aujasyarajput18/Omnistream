@@ -1,0 +1,3 @@
+# Extra files for the source download. The installed package doesn't need them.
+include CHANGELOG.md
+recursive-include tests *.py

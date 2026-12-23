@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# OmniStream — Quick Setup Script
-# Run this once to install all dependencies.
+# OmniStream — Development Setup
+# Run this once to work on OmniStream itself. To just use it:
+#   pip install omnistream-audio
 #
 set -euo pipefail
 
@@ -46,7 +47,7 @@ fi
 echo ""
 echo "→ Setting up Python virtual environment..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR/../server"
+cd "$SCRIPT_DIR/.."
 
 # A venv hard-codes its own path. If the repo folder was moved or renamed,
 # the old .venv is broken (pip fails with "bad interpreter"), so rebuild it.
@@ -139,12 +140,12 @@ echo "  Start the server:"
 echo "    ./scripts/run.sh"
 echo ""
 echo "  Or manually:"
-echo "    cd server && source .venv/bin/activate"
-echo "    python -m omnistream --no-tunnel"
+echo "    source .venv/bin/activate"
+echo "    omnistream"
 echo ""
-echo "  Stream a file:"
-echo "    curl -X POST 'http://localhost:8000/api/media/load?source=path/to/song.mp3'"
+echo "  Start with a file already playing:"
+echo "    ./scripts/run.sh --play path/to/song.mp3"
 echo ""
-echo "  Open the web client:"
-echo "    http://localhost:8000"
+echo "  Run the tests:"
+echo "    source .venv/bin/activate && pytest"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

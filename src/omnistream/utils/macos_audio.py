@@ -22,6 +22,7 @@ import ctypes.util
 import logging
 import sys
 from dataclasses import dataclass, field
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +54,12 @@ class _Address(ctypes.Structure):
     ]
 
 
-_ca = None
-_cf = None
+_ca: Any = None
+_cf: Any = None
 if sys.platform == "darwin":
     try:
-        _ca = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreAudio"))
-        _cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
+        _ca = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreAudio") or "")
+        _cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation") or "")
         for fn in ("AudioObjectGetPropertyDataSize",):
             getattr(_ca, fn).argtypes = [
                 ctypes.c_uint32, ctypes.POINTER(_Address), ctypes.c_uint32,
@@ -101,9 +102,9 @@ def _get_size(obj: int, selector: int, scope: int = _SCOPE_GLOBAL) -> int | None
 def _get(obj: int, selector: int, buf: ctypes._CData, scope: int = _SCOPE_GLOBAL) -> bool:
     addr = _Address(selector, scope, _ELEMENT_MAIN)
     size = ctypes.c_uint32(ctypes.sizeof(buf))
-    return _ca.AudioObjectGetPropertyData(
+    return bool(_ca.AudioObjectGetPropertyData(
         obj, ctypes.byref(addr), 0, None, ctypes.byref(size), ctypes.byref(buf)
-    ) == 0
+    ) == 0)
 
 
 def _cfstring(ref: int | None) -> str:
@@ -200,9 +201,9 @@ def set_default_output(device_id: int) -> bool:
         return False
     addr = _Address(_PROP_DEFAULT_OUTPUT, _SCOPE_GLOBAL, _ELEMENT_MAIN)
     value = ctypes.c_uint32(device_id)
-    return _ca.AudioObjectSetPropertyData(
+    return bool(_ca.AudioObjectSetPropertyData(
         _SYSTEM_OBJECT, ctypes.byref(addr), 0, None, ctypes.sizeof(value), ctypes.byref(value)
-    ) == 0
+    ) == 0)
 
 
 def nominal_rate(device_id: int) -> float | None:
@@ -231,9 +232,9 @@ def set_nominal_rate(device_id: int, rate: float) -> bool:
         return False
     addr = _Address(_PROP_NOMINAL_RATE, _SCOPE_GLOBAL, _ELEMENT_MAIN)
     value = ctypes.c_double(rate)
-    return _ca.AudioObjectSetPropertyData(
+    return bool(_ca.AudioObjectSetPropertyData(
         device_id, ctypes.byref(addr), 0, None, ctypes.sizeof(value), ctypes.byref(value)
-    ) == 0
+    ) == 0)
 
 
 def align_rates(aggregate: OutputDevice, devices: list[OutputDevice]) -> list[tuple[int, float]]:

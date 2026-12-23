@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import time
+from typing import Any
 
 
 class MediaClock:
@@ -43,7 +44,7 @@ class MediaClock:
         self._last_us = None
 
     def stamp(self, now_us: int) -> int:
-        """Return the timestamp for a frame being sent at ``now_us``."""
+        """Return the timestamp for a frame due at ``now_us``, give or take some wobble."""
         if self._last_us is None:
             self._last_us = float(now_us)
             return now_us
@@ -85,7 +86,8 @@ class PlayoutDelay:
         self.headroom_ms = headroom_ms
         self.hold_ms = hold_ms
         self._reports: dict[str, tuple[float, float]] = {}  # client -> (need_ms, when)
-        self.details: dict[str, dict] = {}  # client -> last report's breakdown (diagnostics)
+        # client -> last report's breakdown (diagnostics)
+        self.details: dict[str, dict[str, Any]] = {}
         self._current = float(floor_ms)
         self._last_update: float | None = None
 
@@ -95,7 +97,7 @@ class PlayoutDelay:
 
     def report(
         self, client_id: str, need_ms: float, now: float | None = None,
-        detail: dict | None = None,
+        detail: dict[str, Any] | None = None,
     ) -> float | None:
         """Record how much delay ``client_id`` needs to play without gaps.
 

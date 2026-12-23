@@ -14,11 +14,13 @@ Wire format (16-byte header):
 from __future__ import annotations
 
 import struct
+import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import IntEnum
 
-# Header format: version_type(1B) + channel(1B) + seq(2B) + timestamp(8B) + length(2B) + flags(1B) + reserved(1B)
+# Header format: version_type(1B) + channel(1B) + seq(2B) + timestamp(8B)
+#                + length(2B) + flags(1B) + reserved(1B)
 HEADER_FORMAT = "!BBHQHBB"
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)  # 16 bytes
 
@@ -177,6 +179,17 @@ class SequenceCounter:
         return self._value
 
 
+if sys.platform == "win32" and sys.version_info < (3, 13):
+    # Here time.time() moves in steps of about 16 ms. Listeners set their clocks
+    # by ours, so they would end up that far apart.
+    _START = time.time() - time.perf_counter()
+
+    def _unix_time() -> float:
+        return _START + time.perf_counter()
+else:
+    _unix_time = time.time
+
+
 def server_time_us() -> int:
     """Get current server time in Unix microseconds.
 
@@ -184,4 +197,4 @@ def server_time_us() -> int:
     timestamps on that same clock makes packet diagnostics and any future
     timestamp-based scheduling meaningful across devices.
     """
-    return int(time.time() * 1_000_000)
+    return int(_unix_time() * 1_000_000)

@@ -12,9 +12,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SERVER_DIR="$REPO_ROOT/server"
-VENV_DIR="$SERVER_DIR/.venv"
-ENTS_FILE="$SERVER_DIR/network_entitlements.plist"
+VENV_DIR="$REPO_ROOT/.venv"
+ENTS_FILE="$REPO_ROOT/network_entitlements.plist"
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -123,9 +122,9 @@ else
     echo "  Manual fix options:"
     echo "    1. Run from Terminal.app directly (may inherit different permissions)"
     echo "    2. Copy the Python binary to a local path, sign it, then use that copy:"
-    echo "       cp $PYTHON_BIN $SERVER_DIR/python-omnistream"
-    echo "       codesign --force --sign - --entitlements $ENTS_FILE $SERVER_DIR/python-omnistream"
-    echo "       $SERVER_DIR/python-omnistream -m omnistream --no-tunnel"
+    echo "       cp $PYTHON_BIN $REPO_ROOT/python-omnistream"
+    echo "       codesign --force --sign - --entitlements $ENTS_FILE $REPO_ROOT/python-omnistream"
+    echo "       $REPO_ROOT/python-omnistream -m omnistream"
 fi
 
 echo ""

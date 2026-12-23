@@ -14,6 +14,7 @@
 const SCRIPT_BUFFER_SIZE = 1024;      // ScriptProcessor block (~21 ms)
 const TRANSIT_WINDOW = 500;           // packets kept for jitter stats (~10 s)
 const NEED_MARGIN_MS = 25;            // safety margin on top of measured need
+const TIMING_READINGS = 15;           // clock readings to take the middle one of (~1.5 s)
 
 class OmniAudioPlayer {
     constructor() {
@@ -40,6 +41,7 @@ class OmniAudioPlayer {
         // Timing
         /** @type {() => ({offset: number, ready: boolean})} */
         this._clock = () => ({ offset: 0, ready: false });
+        this._readings = [];              // the last measurements of the next value
         this._ctxToServerMs = null;
         this.roomDelayMs = null;          // from the server
         this.headphoneDelayMs = 0;        // set by the listener
@@ -64,6 +66,9 @@ class OmniAudioPlayer {
     async init() {
         if (this.audioContext) return;
 
+        // Tell iPhones this page plays music. Without it, silent mode mutes the page.
+        if (navigator.audioSession) navigator.audioSession.type = 'playback';
+
         this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
             sampleRate: this.sampleRate,
             latencyHint: 'interactive',
@@ -74,7 +79,7 @@ class OmniAudioPlayer {
         // engine on the main thread.
         if (this.audioContext.audioWorklet) {
             try {
-                await this.audioContext.audioWorklet.addModule('js/playout-engine.js?v=0.7.0');
+                await this.audioContext.audioWorklet.addModule('js/playout-engine.js');
                 this._useWorklet = true;
             } catch (e) {
                 console.warn('[AudioPlayer] AudioWorklet unavailable, using ScriptProcessor:', e.message);
@@ -152,7 +157,7 @@ class OmniAudioPlayer {
 
     /**
      * Recompute how AudioContext time maps to the server time at which that
-     * audio is heard, and send it to the engine. Runs a few times a second;
+     * audio is heard, and send it to the engine. Runs ten times a second;
      * the mapping drifts slowly as the sound card's clock drifts.
      */
     _pushTiming() {
@@ -160,6 +165,10 @@ class OmniAudioPlayer {
         if (!ctx) return;
         const c = this._clock();
         if (!c.ready) return;
+        if (ctx.state !== 'running') {
+            this._readings = [];   // its clock stands still
+            return;
+        }
 
         // performance.now() → server time
         const perfToServer = Date.now() + c.offset - performance.now();
@@ -175,11 +184,16 @@ class OmniAudioPlayer {
             ctxToServer = performance.now() - ctx.currentTime * 1000 + outLatency + perfToServer;
         }
 
-        if (this._ctxToServerMs === null || Math.abs(ctxToServer - this._ctxToServerMs) > 30) {
-            this._ctxToServerMs = ctxToServer;   // first value, or the clock jumped
-        } else {
-            this._ctxToServerMs += (ctxToServer - this._ctxToServerMs) * 0.05;
-        }
+        // A single reading can be tens of ms off, so use the middle one of the
+        // last few. A big jump is real, though: this device slept, or its
+        // headphones changed.
+        const previous = this._readings[this._readings.length - 1];
+        if (Math.abs(ctxToServer - previous) > 100) this._readings = [];
+        this._readings.push(ctxToServer);
+        if (this._readings.length > TIMING_READINGS) this._readings.shift();
+        if (this._readings.length < 3) return;
+        const sorted = this._readings.slice().sort((a, b) => a - b);
+        this._ctxToServerMs = sorted[Math.floor(sorted.length / 2)];
 
         // How far ahead of the speaker we render (worklet: about one block).
         if (this._useWorklet) {
@@ -202,13 +216,19 @@ class OmniAudioPlayer {
      * headphone delay + network transit (95th percentile over ~10 s) + render
      * lead. Reported to the server, which sets the room delay to the largest
      * need. Includes the parts so the server can show what the delay is made of.
+     *
+     * Before any audio arrives there's no transit to measure. The rest is known
+     * by then, and reporting it lets the room settle before the first song.
      * @returns {{need_ms: number, transit_ms: number, lead_ms: number,
      *            headphone_ms: number, engine: string, gaps: number}|null}
      */
     getLatencyNeed() {
-        if (this._transits.length < 20) return null;
-        const sorted = this._transits.slice().sort((a, b) => a - b);
-        const transit = Math.max(0, sorted[Math.floor(sorted.length * 0.95)]);
+        if (this._ctxToServerMs === null || this._renderLeadMs === 0) return null;
+        let transit = 0;
+        if (this._transits.length >= 20) {
+            const sorted = this._transits.slice().sort((a, b) => a - b);
+            transit = Math.max(0, sorted[Math.floor(sorted.length * 0.95)]);
+        }
         return {
             need_ms: Math.round(this.headphoneDelayMs + transit + this._renderLeadMs + NEED_MARGIN_MS),
             transit_ms: Math.round(transit),
@@ -285,7 +305,8 @@ class OmniAudioPlayer {
             right[i] = this.channels > 1 ? pcm[i * this.channels + 1] / 32768 : left[i];
         }
 
-        this._startPlayback();
+        this.startEngine();
+        this.isPlaying = true;
         if (this._workletNode) {
             this._workletNode.port.postMessage(
                 { type: 'frame', ts: tsMs, left, right },
@@ -309,8 +330,12 @@ class OmniAudioPlayer {
         this.newStream();
     }
 
-    /** Create the playback node if it doesn't exist yet. */
-    _startPlayback() {
+    /**
+     * Create the playback node if it doesn't exist yet. Call this as soon as
+     * the page is connected: it stays silent until audio arrives, and measures
+     * how much delay this device needs (see getLatencyNeed).
+     */
+    startEngine() {
         if (!this.audioContext || this._workletNode || this._scriptNode) return;
         if (this._useWorklet) {
             try {
@@ -331,10 +356,9 @@ class OmniAudioPlayer {
         }
         if (!this._workletNode) this._startScriptProcessor();
 
-        this.isPlaying = true;
         this._pushTiming();
         clearInterval(this._timingTimer);
-        this._timingTimer = setInterval(() => this._pushTiming(), 250);
+        this._timingTimer = setInterval(() => this._pushTiming(), 100);
     }
 
     _startScriptProcessor() {
@@ -368,6 +392,7 @@ class OmniAudioPlayer {
             this._workletNode = null;
         }
         if (this._scriptNode) {
+            this._scriptNode.onaudioprocess = null;   // one may already be queued
             this._scriptNode.disconnect();
             this._scriptNode = null;
         }

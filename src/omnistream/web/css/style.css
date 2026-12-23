@@ -146,6 +146,8 @@ fieldset { border: 0; min-width: 0; }
 .choice-desc { color: var(--text-secondary); font-size: 14px; }
 .choice-arrow { color: var(--text-tertiary); font-size: 20px; transition: transform 120ms; }
 
+.host-hint { color: var(--text-secondary); font-size: 14px; }
+
 .direct-connect summary {
     cursor: pointer;
     color: var(--text-secondary);

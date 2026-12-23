@@ -31,6 +31,8 @@ _URL_PATTERN = re.compile(r"https://[a-zA-Z0-9\-]+\.trycloudflare\.com")
 # How long to wait for cloudflared to print its URL before giving up
 _STARTUP_TIMEOUT_S = 30
 
+_background: set[asyncio.Task[None]] = set()
+
 
 async def start_tunnel(port: int) -> str | None:
     """Start a Cloudflare Tunnel and return the public HTTPS URL.
@@ -70,7 +72,7 @@ async def start_tunnel(port: int) -> str | None:
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            stdout=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
     except Exception as e:
@@ -89,7 +91,7 @@ async def start_tunnel(port: int) -> str | None:
                     proc.stderr.readline(),
                     timeout=max(0.1, deadline - time.monotonic()),
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 break
 
             if not line_bytes:
@@ -105,14 +107,11 @@ async def start_tunnel(port: int) -> str | None:
                 break
 
     if public_url:
-        logger.info("=" * 60)
-        logger.info("  🌍 PUBLIC URL: %s", public_url)
-        logger.info("  Share this link with anyone, anywhere:")
-        logger.info("  %s/?room=<room-code>", public_url)
-        logger.info("=" * 60)
-
-        # Keep draining stderr in the background so the pipe doesn't block
-        asyncio.create_task(_drain_stderr(proc))
+        logger.info("Cloudflare Tunnel ready: %s", public_url)
+        # Keep draining stderr in the background so the pipe doesn't block. This
+        # task also stops cloudflared when the server exits, so keep hold of it:
+        # asyncio only keeps a weak reference.
+        _background.add(asyncio.create_task(_drain_stderr(proc)))
     else:
         logger.warning(
             "Cloudflare Tunnel started but public URL not found within %ds. "

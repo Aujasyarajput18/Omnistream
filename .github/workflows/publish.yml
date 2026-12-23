@@ -1,0 +1,65 @@
+name: Publish
+
+# How to release a new version:
+#   1. Change the version in src/omnistream/__init__.py, and describe it in CHANGELOG.md.
+#   2. Optional: try it on TestPyPI first. On GitHub, open Actions > Publish > Run workflow.
+#   3. On GitHub, create a release with the tag v<version>, for example v0.1.0.
+#
+# There is no password or token to keep safe: PyPI trusts this workflow.
+# See https://docs.pypi.org/trusted-publishers/
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch'
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/omnistream-audio/
+    permissions:
+      id-token: write # proves to TestPyPI that this is our workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'release'
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/omnistream-audio/
+    permissions:
+      id-token: write # proves to PyPI that this is our workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Check that the release and the package have the same version
+        run: ls "dist/omnistream_audio-${TAG#v}.tar.gz"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

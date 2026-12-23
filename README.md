@@ -1,241 +1,207 @@
 # OmniStream
 
-OmniStream is an open-source audio broadcasting server that lets one laptop stream audio to any number of listeners over a local WiFi network. Listeners join through their phone or laptop browser — no app download, no account, no Bluetooth pairing required. Every listener hears the same moment of audio, synchronized to within 5 milliseconds.
+[![PyPI](https://img.shields.io/pypi/v/omnistream-audio)](https://pypi.org/project/omnistream-audio/)
+[![Python versions](https://img.shields.io/pypi/pyversions/omnistream-audio)](https://pypi.org/project/omnistream-audio/)
+[![Tests](https://github.com/Aujasyarajput18/Omnistream/actions/workflows/ci.yml/badge.svg)](https://github.com/Aujasyarajput18/Omnistream/actions/workflows/ci.yml)
 
----
+**Play one computer's audio on everyone's phone, in sync, over Wi-Fi.**
 
-## The Problem It Solves
+One laptop hosts. Everyone else scans a QR code and listens in their phone's browser, on their own headphones. No app, no account, no Bluetooth pairing. It doesn't need internet either: the same Wi-Fi or a phone's hotspot is enough.
 
-You have one laptop playing a movie, a playlist, or a game. Everyone else in the room has their own phone and earbuds but no way to hear what's on the laptop.
+<img src="https://raw.githubusercontent.com/Aujasyarajput18/Omnistream/main/docs/screenshot.png" width="700" alt="The host's page with a room code, four people listening and a file playing, next to a phone playing the same song.">
 
-Common scenarios where this matters:
+## Good for
 
-- **Movie night** — one laptop, five people, weak speakers. Everyone wants their own earbuds.
-- **Road trip** — one person controls the music, everyone else wants to hear it without sharing.
-- **Flights** — one downloaded movie, multiple seats. No internet needed, just a hotspot.
-- **Study group** — shared focus music without bothering others in a library.
-- **No external speaker** — use everyone's phone earbuds as distributed speakers.
+- **Movie night:** one laptop with weak speakers, five people with earbuds.
+- **Road trips and trains:** one downloaded playlist or film, several pairs of headphones.
+- **Study groups:** shared focus music that nobody else in the library hears.
+- **No speaker around:** everyone's phone becomes one.
 
-OmniStream connects the laptop (host) to every phone in the room (listeners) over WiFi. Works offline. Works on a hotspot. No internet required.
+## Quick start
 
----
-
-## How It Works
-
-The host laptop runs a Python server. Anyone on the same network opens the server URL in their browser and enters a room code. The host drops an audio file on the dashboard (or streams system audio), clicks play, and every listener hears it.
-
-Under the hood:
-
-- Audio is converted to raw PCM by FFmpeg and sliced into 20ms packets
-- Each packet is stamped with a server timestamp and sent over WebSocket
-- Every listener's browser runs an NTP-like clock sync protocol to calculate its exact offset from the server clock
-- Packets are buffered, reordered if needed, and played at the mathematically precise moment so all devices stay in sync
-- Result: less than 5ms difference between any two listeners
-
----
-
-## Compatibility
-
-| | Host (runs the server) | Listener (opens browser) |
-|-|------------------------|------------------------|
-| macOS | Full support | Safari, Chrome, Firefox |
-| Windows | Full support | Any browser |
-| Linux | Full support | Any browser |
-| iPhone / iPad | — | Safari |
-| Android | — | Chrome |
-
----
-
-## Getting Started
-
-### Requirements
-
-- Python 3.11+
-- FFmpeg
-
-Install FFmpeg:
+You need Python 3.11 or newer and [FFmpeg](https://ffmpeg.org):
 
 ```bash
-# macOS
-brew install ffmpeg
-
-# Ubuntu / Debian
-sudo apt install ffmpeg
-
-# Windows (Chocolatey)
-choco install ffmpeg
+brew install ffmpeg        # macOS
+sudo apt install ffmpeg    # Ubuntu, Debian
+winget install ffmpeg      # Windows
 ```
 
-### Setup
+Install OmniStream with [pipx](https://pipx.pypa.io), or with `pip` in a virtual environment:
 
 ```bash
-git clone https://github.com/Aujasyarajput18/Omnistream.git
-cd Omnistream
-./scripts/setup.sh
+pipx install omnistream-audio
 ```
 
-> **Windows:** `cd server && pip install -e . && python -m omnistream`
-
-### Run
+Start it:
 
 ```bash
-./scripts/run.sh
+omnistream
 ```
 
-The terminal prints the server URL. Open it on your laptop to access the host dashboard. Share the same URL (or the room code) with anyone else on your network.
+```
+  OmniStream 0.1.0
 
----
+  On this computer:  http://localhost:8000  (host a room here)
+  Everyone else:     http://192.168.1.42:8000
 
-## Streaming System Audio
+  Press Ctrl+C to stop.
+```
 
-Stream whatever is playing on your laptop — Spotify, a movie, YouTube — not just files.
+1. On this computer, open `http://localhost:8000` and choose **Host a room**.
+2. Choose **Show QR** and let everyone scan it. The room code and the link work too.
+3. Drop in an audio file, or choose **Capture system audio** to send everything this computer plays.
 
-**macOS 13 or newer**: no extra software. Click "Capture system audio" on the dashboard. The first time, macOS asks to allow **Screen & System Audio Recording** for the app running OmniStream (Terminal, iTerm, …). Allow it in System Settings → Privacy & Security, then restart OmniStream. OmniStream builds a small capture helper with Xcode Command Line Tools on first run (`xcode-select --install` if you don't have them).
+If your computer asks whether Python may accept incoming connections, allow it. Phones can't connect without that.
 
-**Older macOS, or without that permission**: OmniStream falls back to BlackHole (a free virtual audio driver):
+With [uv](https://docs.astral.sh/uv/), `uvx omnistream-audio` runs it without installing anything.
+
+## What works where
+
+| | Host | Listener |
+|---|---|---|
+| macOS | Files. System audio on macOS 13 or newer, or with BlackHole | Safari, Chrome, Firefox |
+| Linux | Files. System audio through PulseAudio or PipeWire | Any current browser |
+| Windows | Files. System audio if your sound card has Stereo Mix | Any current browser |
+| iPhone, iPad | | Safari |
+| Android | | Chrome |
+
+OmniStream is young, and it's developed on a Mac. If something doesn't work on your computer or phone, please [open an issue](https://github.com/Aujasyarajput18/Omnistream/issues).
+
+## Sending everything your computer plays
+
+Not only files: a film, a game, Spotify or a browser tab.
+
+**macOS 13 or newer.** Choose **Capture system audio**. The first time, OmniStream builds a small helper, which takes about 30 seconds and needs Apple's Command Line Tools (`xcode-select --install`). macOS then asks to allow **Screen & System Audio Recording** for the app you started OmniStream from, such as Terminal. Allow it in System Settings → Privacy & Security, then restart OmniStream.
+
+**Older macOS, or without that permission.** Install the free [BlackHole](https://github.com/ExistentialAudio/BlackHole) audio driver with `brew install blackhole-2ch`. In Audio MIDI Setup, create a Multi-Output Device with both your speakers and BlackHole 2ch. OmniStream switches to it while capturing, and back when you stop. This way has more delay and can drop audio.
+
+**Linux.** Nothing to set up on desktops with PulseAudio or PipeWire.
+
+**Windows.** Turn on Stereo Mix: Settings → System → Sound → More sound settings → Recording, right-click the list, choose Show Disabled Devices, then enable Stereo Mix. Not every sound card has it. Playing files works without it.
+
+## Rooms
+
+| Who can join | What happens |
+|---|---|
+| Anyone with the code | People join straight away. |
+| Only people I approve | You see a request for each person and let them in or not. |
+| Invite link only | The code alone isn't enough. People need your link or QR code. |
+
+A room holds 50 people, counting you. `OMNI_MAX_USERS_PER_ROOM` changes that.
+
+## Who can do what
+
+- **Only the computer running OmniStream can host** and choose what plays. Everyone else can only listen. `omnistream --anyone-can-host` changes that, for example when you run it in Docker or on a computer without a screen.
+- **While a private or invite-only room is open, only the people in it can listen.** Otherwise, anyone on your network who opens the page can.
+- **Nothing leaves your network** unless you start OmniStream with `--tunnel`.
+- On your own network the audio isn't encrypted, so don't play anything secret on public Wi-Fi.
+
+## Over the internet (experimental)
 
 ```bash
-brew install blackhole-2ch
+omnistream --tunnel
 ```
 
-Open Audio MIDI Setup and create a Multi-Output Device with your speakers and BlackHole 2ch. OmniStream switches the Mac's output to it while capturing and back when you stop. This path has more delay and can drop audio, so prefer the one above.
+This opens a public address through [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/), and needs `cloudflared` installed. Anyone who has the address can open the page, so use a private room.
 
-**Linux** — works automatically via PulseAudio or PipeWire. No setup needed.
+## Settings
 
-**Windows** — works via DirectShow loopback. If it fails, enable Stereo Mix in Sound Settings → Recording.
+| Option | What it does |
+|---|---|
+| `--play FILE` | Start with this file already playing |
+| `--port 9000` | Use another port (default: 8000) |
+| `--host 127.0.0.1` | Listen on one address only (default: all of them) |
+| `--tunnel` | Also share over the internet |
+| `--anyone-can-host` | Let any device on the network host and choose what plays |
+| `-v`, `--verbose` | Show more detail in the terminal |
 
----
+These can only be set as environment variables:
 
-## Room Types
+| Variable | Default | What it does |
+|---|---|---|
+| `OMNI_LOCAL_IP` | detected | The address in the link and QR code, if OmniStream picks the wrong one |
+| `OMNI_ALLOWED_HOSTS` | none | Domain names you open OmniStream under, separated by commas |
+| `OMNI_MAX_USERS_PER_ROOM` | `50` | Most people in one room, counting the host |
+| `OMNI_CHANNELS` | `2` | `1` sends mono, which halves the network traffic |
+| `OMNI_SAMPLE_RATE` | `48000` | Audio sample rate in Hz |
 
-| Type | Behavior |
-|------|----------|
-| Public | Anyone with the room code joins immediately |
-| Private | Host sees a request and approves or rejects each person |
-| Invite-only | Only people with a specific invite link can join |
+Capturing system audio on a Mac without BlackHole needs the default channels and sample rate.
 
----
+## If something's wrong
 
-## Architecture
+**Phones can't open the page.** They have to be on the same Wi-Fi as the computer. Guest and public networks often keep devices apart; a phone's hotspot gets around that. Also check that your computer's firewall lets Python accept connections.
 
-Single Python process. No Docker. No database. No microservices.
+**No sound on a phone.** Tap **Tap to turn on sound** if it's there: browsers wait for a tap before playing. On an iPhone, also try turning silent mode off.
 
-```
-server/omnistream/
-├── api/
-│   ├── app.py              # FastAPI routes and WebSocket handler
-│   └── routes_rooms.py     # Room management API
-├── core/
-│   ├── audio_capture.py    # FFmpeg subprocess manager
-│   ├── distributor.py      # Broadcast to WebSocket clients
-│   ├── sync_engine.py      # NTP-like clock synchronization
-│   ├── room_manager.py     # In-memory room lifecycle
-│   ├── packet.py           # 16-byte binary wire protocol
-│   └── discovery.py        # UDP LAN beacon
-└── utils/
-    └── platform.py         # OS-specific audio capture
+**The sound stops when a phone locks.** Phones usually pause web pages when the screen turns off. Keep the page open, and set the screen to stay on longer.
 
-web-client/
-├── index.html
-└── js/
-    ├── app.js                      # Room and connection logic
-    ├── audio-player.js             # Web Audio API playback engine
-    ├── sync-client.js              # Clock sync client
-    ├── jitter-buffer.js            # Packet reordering and buffering
-    └── audio-worklet-processor.js  # Low-latency audio thread
-```
+**One phone is behind the others.** Bluetooth earbuds play sound late. On that phone, choose **Bluetooth** under Headphone delay, then move the slider until it lines up.
 
-### Wire Protocol
+**The sound is choppy.** Files keep playing through Wi-Fi stalls of up to about 0.2 seconds. If it still breaks up, move closer to the router. Each listener needs about 1.6 Mbit/s, so 50 need about 80.
 
-Every audio packet has a fixed 16-byte header:
+**A film's sound is late.** Phones play a little after the picture: roughly 0.1 seconds, or 0.3 once someone picks Bluetooth. Some players can shift the sound to make up for it. In VLC it's called Track Synchronization.
 
-```
-Bytes 0:     Version (2 bits) + Padding (1 bit) + Type (5 bits)
-Bytes 1:     Channel ID
-Bytes 2–3:   Sequence number (uint16, big-endian)
-Bytes 4–11:  Server timestamp in microseconds (uint64, big-endian)
-Bytes 12–13: Payload length (uint16)
-Bytes 14–15: Flags and reserved
-Bytes 16+:   Raw PCM audio (s16le, 48kHz, stereo)
-```
+**"Port 8000 is already in use".** Another program has it, maybe another OmniStream. Use `omnistream --port 9000`.
 
-50 packets per second. 20ms of audio per packet.
+## How it works
 
----
+FFmpeg turns the audio into raw 48 kHz stereo, cut into 20 ms packets. Each packet carries the moment it should be heard, by the computer's clock, and goes to every phone over a WebSocket.
 
-## Tech Stack
+Each phone keeps measuring how far its own clock is from the computer's, much like NTP does. It plays every packet at that moment plus one delay shared by the whole room, and nudges its speed by up to 0.5% to stay on time. The delay adapts to the slowest listener, so someone with Bluetooth earbuds stays in sync with everyone else.
 
-| Layer | Technology |
-|-------|-----------|
-| Server | Python 3.11+, FastAPI, Uvicorn |
-| Audio processing | FFmpeg |
-| Transport | WebSocket binary frames |
-| Client playback | Web Audio API — AudioWorklet with ScriptProcessor fallback |
-| Clock sync | Custom NTP-like protocol, EMA-smoothed |
-| Jitter buffer | Adaptive, 60–300ms target |
+In tests on one computer, Chrome, Firefox and Safari's engine mostly played within 5 ms of each other, right from joining. That relies on what each browser says about its own sound delay, and over real Wi-Fi it also depends on the network. The player shows its timing error under **Connection details**.
 
----
+<details>
+<summary>Packet format</summary>
+
+Every packet is a 16-byte header, big-endian, followed by the audio (signed 16-bit PCM):
+
+| Bytes | Content |
+|---|---|
+| 0 | Version (2 bits), padding (1 bit), type (5 bits) |
+| 1 | Channel ID |
+| 2–3 | Sequence number |
+| 4–11 | When it should be heard, in microseconds since 1970 |
+| 12–13 | Payload length |
+| 14 | Flags |
+| 15 | Reserved |
+
+</details>
 
 ## Development
 
 ```bash
-cd server
-pip install -e ".[dev]"
-
-# Tests — 126 passing
-pytest tests/ -v
-
-# Lint
-ruff check omnistream/
-
-# Type check
-mypy omnistream/
+git clone https://github.com/Aujasyarajput18/Omnistream.git
+cd Omnistream
+./scripts/setup.sh           # creates .venv and installs everything
+source .venv/bin/activate
+omnistream
 ```
 
----
+On Windows, use `python -m venv .venv`, `.venv\Scripts\activate` and `pip install -e ".[dev]"` instead of the script.
 
-## Configuration
+Before you open a pull request, please run:
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `OMNISTREAM_HOST` | `0.0.0.0` | Bind address |
-| `OMNISTREAM_PORT` | `8000` | HTTP port |
-| `OMNISTREAM_SAMPLE_RATE` | `48000` | Audio sample rate (Hz) |
-| `OMNISTREAM_CHANNELS` | `2` | 1 = mono, 2 = stereo |
-| `OMNISTREAM_FRAME_DURATION_MS` | `20` | Packet size in milliseconds |
+```bash
+pytest
+ruff check
+mypy
+```
 
----
+Some tests need FFmpeg or [Node.js](https://nodejs.org), and are skipped without them.
 
-## Troubleshooting
+The server is in `src/omnistream` (FastAPI, one process, no database) and the page in `src/omnistream/web` (plain HTML, CSS and JavaScript, no build step).
 
-**Listeners can't connect** — host and listeners must be on the same WiFi. Use the IP address URL if `.local` hostname doesn't resolve.
+If macOS won't let the server open a port from your editor's terminal, run it from Terminal.app, or run `./scripts/fix-macos-network.sh` once.
 
-**No sound on phone** — mobile browsers block audio until the user interacts. Tap the "Tap to Enable Audio" banner when it appears.
+### Ideas for later
 
-**Choppy audio** — caused by WiFi packet loss. Move closer to the router. The jitter buffer handles brief spikes but sustained loss above 5% will cause gaps.
-
-**System audio not working (macOS)**: check System Settings → Privacy & Security → Screen & System Audio Recording is on for the app running OmniStream, then restart it. The host dashboard says which capture method is in use.
-
-**System audio not working (Windows)** — enable Stereo Mix in Sound Settings → More sound settings → Recording tab.
-
-**"Cannot bind socket" on macOS** — run the server from Terminal.app, not from an IDE terminal. Or run `./scripts/fix-macos-network.sh` once.
-
----
-
-## Roadmap
-
-- Opus encoding (6x compression vs current raw PCM)
-- Internet relay via Cloudflare Tunnel
-- Synchronized seek and pause controls
-- Multi-channel (different groups hear different streams)
-- PWA install support for phone home screen
-
----
+- Opus encoding, to use far less of the network
+- Pause and seek for everyone at once
+- Several channels, so groups can hear different things
+- Installing the page on a phone's home screen
 
 ## License
 
-MIT
-
-## Contributing
-
-Pull requests welcome. Run `pytest tests/` and `ruff check omnistream/` before submitting.
+[MIT](https://github.com/Aujasyarajput18/Omnistream/blob/main/LICENSE) © Aujasya Rajput

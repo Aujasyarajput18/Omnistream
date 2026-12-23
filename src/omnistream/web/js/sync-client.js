@@ -15,9 +15,10 @@
  *      → server_time ≈ Date.now() + offset
  *
  * Improvements in Phase 2:
- *   - Exponential moving average (α=0.15) smooths offset updates so packet
- *     arrival jitter doesn't cause audible discontinuities.
- *   - Median filter over low-RTT samples gives the initial offset estimate.
+ *   - Only the quickest of the last 20 exchanges counts, as in NTP. The others
+ *     were held up somewhere, often in one direction only: this page was busy,
+ *     or the phone's Wi-Fi was asleep to save power.
+ *   - Ten exchanges in the first half second, so a quick one comes early.
  *   - Hard resync fires when |currentDrift| > maxDriftMs, resetting the buffer.
  *   - Quality rating: Synced / Good / Fair / Poor / Unsynced.
  *   - rtt_spike flag from server triggers an extra sync round immediately.
@@ -32,12 +33,7 @@ class SyncClient {
         // server_time ≈ Date.now() + this.offset
         this.offset = 0;
 
-        // Smoothed offset (EMA). This is what we expose to consumers.
-        // Prevents jarring jumps when individual samples are noisy.
-        this._smoothedOffset = null;   // null until first sample
-        this._emaAlpha = 0.15;         // Smoothing factor: 0=never changes, 1=no smoothing
-
-        // Raw sample history for median filter
+        // The last exchanges
         /** @type {{ offset: number, rtt: number, ts: number }[]} */
         this.samples = [];
         this.maxSamples = 20;
@@ -113,8 +109,8 @@ class SyncClient {
             this.maxDriftMs = syncConfig.max_drift_ms;
         }
 
-        // Fire an immediate sync to get an offset estimate fast
-        this._sendSyncRequest();
+        // Get a good offset estimate fast
+        this._syncNow();
 
         // Then sync periodically
         this._syncTimer = setInterval(() => this._sendSyncRequest(), this.syncIntervalMs);
@@ -196,6 +192,13 @@ class SyncClient {
 
     // ── Internal ──────────────────────────────────────────────────────────────
 
+    /** Several exchanges in a row. The first ones are often slow: the page is still busy. */
+    _syncNow() {
+        for (let i = 0; i < 10; i++) {
+            setTimeout(() => this._sendSyncRequest(), i * 50);
+        }
+    }
+
     _sendSyncRequest() {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
         const t0 = Date.now();
@@ -210,30 +213,20 @@ class SyncClient {
         const rtt    = (t3 - t0) - (t2 - t1);   // Pure network RTT, no server overhead
         const offset = ((t1 - t0) + (t2 - t3)) / 2;
 
-        // Reject obviously bad samples (negative RTT = clock skew or dropped packets)
-        if (rtt < 0) return;
+        // Reject obviously bad samples (negative RTT = clock skew or dropped packets).
+        // Date.now() has no decimals, so a very quick one can look slightly negative.
+        if (rtt < -1) return;
 
-        this.rtt = rtt;
-        if (rtt < this.minRtt) this.minRtt = rtt;
+        this.rtt = Math.max(0, rtt);
+        this.minRtt = Math.min(this.minRtt, this.rtt);
 
         this.samples.push({ offset, rtt, ts: t3 });
         if (this.samples.length > this.maxSamples) {
             this.samples.shift();
         }
 
-        // Compute a robust base offset using the median of low-RTT samples
-        const medianOff = this._medianOffset();
-
-        // Apply exponential moving average to avoid jarring jumps
-        if (this._smoothedOffset === null) {
-            // First sample — accept immediately
-            this._smoothedOffset = medianOff;
-        } else {
-            this._smoothedOffset =
-                this._emaAlpha * medianOff +
-                (1 - this._emaAlpha) * this._smoothedOffset;
-        }
-        this.offset = this._smoothedOffset;
+        // An offset can be wrong by at most half its round trip
+        this.offset = this.samples.reduce((a, b) => (b.rtt <= a.rtt ? b : a)).offset;
 
         this.syncCount++;
         this.isSynced = this.syncCount >= 3;
@@ -279,15 +272,12 @@ class SyncClient {
                     '[SyncClient] Hard resync triggered — clock drift %.1fms > maxDrift %dms',
                     clockDriftMs, this.maxDriftMs
                 );
-                // Reset smoothed offset so it re-learns quickly
-                this._smoothedOffset = null;
+                // Start over
+                this.samples = [];
                 this.syncCount = 0;
                 this.isSynced = false;
                 this.quality = 'poor';
-                // Fire three rapid syncs to relearn offset fast
-                for (let i = 0; i < 3; i++) {
-                    setTimeout(() => this._sendSyncRequest(), i * 150);
-                }
+                this._syncNow();
                 if (this.onHardResync) {
                     this.onHardResync(clockDriftMs, this.playbackPositionMs);
                 }
@@ -297,25 +287,6 @@ class SyncClient {
         if (this.onHeartbeat) {
             this.onHeartbeat(msg);
         }
-    }
-
-    /**
-     * Median offset from samples, weighted towards low-RTT measurements.
-     * Low-RTT samples are most accurate (less time in transit = less clock drift).
-     */
-    _medianOffset() {
-        if (this.samples.length === 0) return 0;
-
-        // Use samples with RTT within 2× of minimum (if we have enough good ones)
-        const threshold = this.minRtt * 2.5;
-        const good = this.samples.filter(s => s.rtt <= threshold && s.rtt > 0);
-        const src  = good.length >= 3 ? good : this.samples;
-
-        const sorted = src.map(s => s.offset).sort((a, b) => a - b);
-        const mid = Math.floor(sorted.length / 2);
-        return sorted.length % 2 === 0
-            ? (sorted[mid - 1] + sorted[mid]) / 2
-            : sorted[mid];
     }
 
     /**

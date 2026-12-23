@@ -10,10 +10,10 @@ Beacon payload (JSON):
         "version": 1,
         "api_port": 8000,
         "host_ip": "192.168.1.42",
-        "rooms": [{"code": "MOV-42K8", "name": "John's Room", ...}]
+        "rooms": [{"code": "MAV-42K8", "name": "John's Room", ...}]
     }
 
-Clients listen on UDP port 5353 for these beacons and automatically
+Clients listen on UDP port 45353 for these beacons and automatically
 populate their server list / room discovery UI.
 
 Usage:
@@ -26,11 +26,12 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import socket
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from omnistream.config import settings
 
@@ -68,10 +69,10 @@ class DiscoveryBeacon:
     and available rooms without the user needing to type an IP address.
     """
 
-    def __init__(self, api_port: int, room_manager: "RoomManager | None" = None) -> None:
+    def __init__(self, api_port: int, room_manager: RoomManager | None = None) -> None:
         self._api_port = api_port
         self._room_manager = room_manager
-        self._task: asyncio.Task | None = None
+        self._task: asyncio.Task[None] | None = None
         self._running = False
         self._local_ip = _get_local_ip()
         self._broadcast_addr = _get_broadcast_address()
@@ -90,10 +91,8 @@ class DiscoveryBeacon:
         self._running = False
         if self._task is not None:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
             self._task = None
         logger.info("Discovery beacon stopped")
 
@@ -139,7 +138,7 @@ class DiscoveryBeacon:
                     # IPv4 broadcast socket
                     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                
+
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 sock.settimeout(1.0)
                 sock.sendto(payload, (self._broadcast_addr, BEACON_PORT))
@@ -159,9 +158,9 @@ class DiscoveryListener:
     """
 
     def __init__(self) -> None:
-        self._servers: dict[str, dict] = {}  # host_ip → beacon payload
+        self._servers: dict[str, dict[str, Any]] = {}  # host_ip → beacon payload
 
-    async def scan(self, timeout: float = 5.0) -> list[dict]:
+    async def scan(self, timeout: float = 5.0) -> list[dict[str, Any]]:
         """Scan for servers for `timeout` seconds and return discovered servers.
 
         Args:
@@ -172,8 +171,8 @@ class DiscoveryListener:
         """
         loop = asyncio.get_event_loop()
 
-        def _listen() -> list[dict]:
-            servers: dict[str, dict] = {}
+        def _listen() -> list[dict[str, Any]]:
+            servers: dict[str, dict[str, Any]] = {}
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

@@ -31,7 +31,7 @@
         btnHost: $('#btn-host'),
         btnJoin: $('#btn-join'),
 
-        // Direct connect (legacy)
+        // Direct connect
         serverUrl: $('#server-url'),
         btnConnect: $('#btn-connect'),
         btnConnectText: $('#btn-connect .btn-text'),
@@ -120,17 +120,22 @@
     let wakeLock = null;
     let _audioUnlockCheckInterval = null;  // polls for suspended AudioContext on mobile
     let latencyReportInterval = null;
+    let playStartTimer = null;
     const HEADPHONE_DELAY_KEY = 'omnistream.headphoneDelayMs';
-    let headphoneDelayMs = Number(localStorage.getItem(HEADPHONE_DELAY_KEY)) || 0;
+    const HOSTED_ROOM_KEY = 'omnistream.hostedRoom';
+    const deviceMemory = openStorage('localStorage');
+    const tabMemory = openStorage('sessionStorage');  // survives a page reload, not closing the tab
+    let headphoneDelayMs = Number(deviceMemory.getItem(HEADPHONE_DELAY_KEY)) || 0;
 
     // Room state
     let currentRoom = null;      // Room info object
     let hostSecret = null;       // Only set if we're the host
     let userId = null;           // Our user ID in the room system
+    let inviteToken = null;      // Only for invite-only rooms we host
     let selectedVisibility = 'public';
-    let pendingPollInterval = null;
+    let dashboardPollInterval = null;
     let baseUrl = '';            // e.g. http://192.168.1.42:8000
-    let publicUrl = null;        // Cloudflare Tunnel public URL (null if LAN-only)
+    let shareBase = '';          // Address that works on other devices (baseUrl may be localhost)
 
     // Reconnection
     let _reconnectAttempt = 0;
@@ -146,6 +151,7 @@
         // Auto-check system audio when host dashboard opens
         if (name === 'hostDashboard') {
             checkSystemAudio();
+            offerToStopFile();
         }
         // The host listens on the same player screen as everyone else, but
         // needs a way back to the room controls (stop, approvals, close room).
@@ -363,6 +369,53 @@
         return data;
     }
 
+    /** Browser storage, or a stand-in that forgets on reload if the browser blocks it. */
+    function openStorage(name) {
+        try {
+            window[name].getItem('');  // throws if the user blocks all cookies
+            return window[name];
+        } catch (_) {
+            const values = new Map();
+            return {
+                getItem: (key) => values.get(key) ?? null,
+                setItem: (key, value) => values.set(key, value),
+                removeItem: (key) => values.delete(key),
+            };
+        }
+    }
+
+    /** Link that opens the current room on another device. */
+    function roomLink() {
+        const params = new URLSearchParams({ room: currentRoom.room_code });
+        if (inviteToken) params.set('invite', inviteToken);
+        return `${shareBase || baseUrl}/?${params}`;
+    }
+
+    /** Copy text, then show `done` on the button for a moment. */
+    async function copyText(text, button, done) {
+        const original = button.textContent;
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch (_) {
+            // Browsers only offer navigator.clipboard on HTTPS and localhost,
+            // not when the page is open at http://<this computer's address>.
+            const field = document.createElement('textarea');
+            field.value = text;
+            field.style.position = 'fixed';
+            field.style.opacity = '0';
+            document.body.appendChild(field);
+            field.select();
+            const copied = document.execCommand('copy');
+            field.remove();
+            if (!copied) {
+                prompt('Copy this:', text);
+                return;
+            }
+        }
+        button.textContent = done;
+        setTimeout(() => { button.textContent = original; }, 2000);
+    }
+
     // ==================== Room: Host Flow ====================
     async function createRoom() {
         const name = els.hostName.value.trim();
@@ -375,35 +428,60 @@
         setLoading(els.btnCreateRoom, true);
 
         try {
-            const result = await apiCall('/api/rooms/create', {
+            const room = await apiCall('/api/rooms/create', {
                 host_name: name,
                 visibility: selectedVisibility,
             });
-
-            if (result.room_code) {
-                currentRoom = result;
-                hostSecret = result.host_secret;
-                userId = result.host_id;
-
-                // Show dashboard
-                els.hostRoomCode.textContent = result.room_code;
-                if (selectedVisibility === 'private') {
-                    els.pendingPanel.hidden = false;
-                }
-                updateDashboardUsers(result);
-                showScreen('hostDashboard');
-
-                // Start polling for pending requests (private rooms)
-                if (selectedVisibility === 'private') {
-                    pendingPollInterval = setInterval(pollPendingRequests, 2000);
-                }
-            } else {
-                alert('Failed to create room: ' + (result.error || 'Unknown error'));
+            if (room.visibility === 'invite') {
+                // One link for everyone the host sends it to.
+                const invite = await apiCall('/api/rooms/invite', {
+                    room_code: room.room_code,
+                    host_secret: room.host_secret,
+                    max_uses: room.max_users,
+                });
+                room.invites = { [invite.token]: invite };
             }
+            openDashboard(room);
         } catch (err) {
             alert('Error creating room: ' + err.message);
         } finally {
             setLoading(els.btnCreateRoom, false);
+        }
+    }
+
+    /** Show the controls for a room we host. `room` is the server's host-level info. */
+    function openDashboard(room) {
+        currentRoom = room;
+        hostSecret = room.host_secret;
+        userId = room.host_id;
+        inviteToken = Object.keys(room.invites)[0] || null;
+        tabMemory.setItem(HOSTED_ROOM_KEY, JSON.stringify({
+            room_code: room.room_code,
+            host_secret: room.host_secret,
+        }));
+
+        els.hostRoomCode.textContent = room.room_code;
+        els.pendingPanel.hidden = room.visibility !== 'private';
+        updateDashboardUsers(room);
+        showScreen('hostDashboard');
+
+        clearInterval(dashboardPollInterval);
+        dashboardPollInterval = setInterval(() => {
+            refreshDashboard();
+            if (currentRoom && currentRoom.visibility === 'private') pollPendingRequests();
+        }, 2000);
+    }
+
+    /** After a page reload, return to the room we were hosting. False if there isn't one. */
+    async function resumeHosting() {
+        const saved = tabMemory.getItem(HOSTED_ROOM_KEY);
+        if (!saved) return false;
+        try {
+            openDashboard(await apiCall('/api/rooms/info', JSON.parse(saved)));
+            return true;
+        } catch (_) {
+            tabMemory.removeItem(HOSTED_ROOM_KEY);  // closed, or the server restarted
+            return false;
         }
     }
 
@@ -485,6 +563,7 @@
     }
 
     async function refreshDashboard() {
+        if (!currentRoom || !hostSecret) return;
         try {
             const info = await apiCall('/api/rooms/info', {
                 room_code: currentRoom.room_code,
@@ -497,12 +576,15 @@
     }
 
     function updateDashboardUsers(roomInfo) {
-        const count = roomInfo.user_count || 0;
-        els.userCount.textContent = count;
+        // Someone who closes the page stays in the room so they can come back,
+        // but only show who is here now.
+        const present = Object.entries(roomInfo.users || {})
+            .filter(([uid, u]) => u.connected || uid === userId);
+        els.userCount.textContent = present.length;
 
         els.usersList.innerHTML = '';
-        if (roomInfo.users) {
-            Object.entries(roomInfo.users).forEach(([uid, u]) => {
+        if (present.length) {
+            present.forEach(([uid, u]) => {
                 const item = document.createElement('div');
                 item.className = 'user-item';
                 const name = document.createElement('span');
@@ -598,14 +680,30 @@
     }
 
     // ==================== WebSocket Connection ====================
-    async function connectToStream({ waitingForApproval = false } = {}) {
-        // Determine WebSocket URL — include user_id so server can link this
-        // connection to the room system for push notifications.
-        // Use wss:// when page is served over HTTPS (Cloudflare Tunnel always uses HTTPS).
-        const host = window.location.host;
-        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsParams = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
-        const wsUrl = `${wsProtocol}//${host}/ws/audio${wsParams}`;
+    /**
+     * Get the audio player ready for a new connection. Reuses the same one when
+     * reconnecting: phones keep a new AudioContext silent until the next tap.
+     */
+    async function preparePlayer() {
+        if (player) player.stop();
+        else player = new OmniAudioPlayer();
+        await player.init();
+    }
+
+    /**
+     * Open the audio connection, and keep it open.
+     * @param {string} [server] - address typed in by the listener, like
+     *   "192.168.1.42:8000" or "http://192.168.1.42:8000". This page's own
+     *   server if left out.
+     */
+    async function connectToStream({ waitingForApproval = false, server = '' } = {}) {
+        // Browsers only allow wss:// from an HTTPS page (a Cloudflare Tunnel is always HTTPS).
+        const secure = window.location.protocol === 'https:' || /^(https|wss):/i.test(server);
+        const host = server.replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '') || window.location.host;
+        // user_id links this connection to the room, so the server can push us its events.
+        const wsParams = userId && !server ? `?user_id=${encodeURIComponent(userId)}` : '';
+        const wsUrl = `${secure ? 'wss:' : 'ws:'}//${host}/ws/audio${wsParams}`;
+        let hasOpened = false;
         _isIntentionalDisconnect = false;
 
         // Avoid replacing a healthy socket when the host taps Connect twice or
@@ -615,9 +713,7 @@
         }
 
         try {
-            if (player) player.stop();
-            player = new OmniAudioPlayer();
-            await player.init();
+            await preparePlayer();
 
             const socket = new WebSocket(wsUrl);
             ws = socket;
@@ -625,6 +721,7 @@
 
             socket.onopen = () => {
                 console.log('[App] WebSocket connected');
+                hasOpened = true;
                 _reconnectAttempt = 0;
                 if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
             };
@@ -634,7 +731,13 @@
             socket.onclose = (event) => {
                 if (ws !== socket) return;
                 console.log('[App] WebSocket closed:', event.code, event.reason);
-                handleDisconnect({ wasWaiting: waitingForApproval });
+                if (server && !hasOpened && _reconnectAttempt === 0) {
+                    // Nothing answered at the address they typed. Trying again won't help.
+                    handleDisconnect({ intentional: true });
+                    setConnectStatus(`Couldn't reach ${host}. Check the address, and that OmniStream is running there.`, 'error');
+                    return;
+                }
+                handleDisconnect({ wasWaiting: waitingForApproval, server });
             };
 
             socket.onerror = (error) => {
@@ -644,70 +747,39 @@
             };
         } catch (err) {
             console.error('[App] Connection error:', err);
-            setConnectStatus(`Error: ${err.message}`, 'error');
+            setLoading(els.btnConnect, false);
+            setConnectStatus(server ? `"${server}" isn't a server address.` : `Error: ${err.message}`, 'error');
         }
     }
 
-    // Legacy direct connect
+    /** Listen by server address instead of a room code. */
     async function directConnect() {
-        const rawUrl = els.serverUrl.value.trim();
-        if (!rawUrl) {
+        const server = els.serverUrl.value.trim();
+        if (!server) {
             els.serverUrl.classList.add('shake');
             setTimeout(() => els.serverUrl.classList.remove('shake'), 400);
             setConnectStatus('Enter a server address', 'error');
             return;
         }
-
-        let wsUrl = rawUrl;
-        if (!wsUrl.startsWith('ws://') && !wsUrl.startsWith('wss://')) {
-            wsUrl = `ws://${wsUrl}`;
-        }
-        if (!wsUrl.includes('/ws/audio')) {
-            wsUrl = wsUrl.replace(/\/$/, '') + '/ws/audio';
-        }
-
         setLoading(els.btnConnect, true);
         setConnectStatus('Connecting...', 'warning');
-
-        try {
-            player = new OmniAudioPlayer();
-            await player.init();
-
-            const socket = new WebSocket(wsUrl);
-            ws = socket;
-            socket.binaryType = 'arraybuffer';
-
-            socket.onopen = () => {
-                console.log('[App] WebSocket connected');
-                setConnectStatus('Connected!', 'success');
-            };
-
-            socket.onmessage = handleMessage;
-
-            socket.onclose = () => {
-                if (ws !== socket) return;
-                handleDisconnect();
-            };
-
-            socket.onerror = () => {
-                if (ws !== socket) return;
-                setLoading(els.btnConnect, false);
-                setConnectStatus('Connection failed — check the server address', 'error');
-            };
-        } catch (err) {
-            setLoading(els.btnConnect, false);
-            setConnectStatus(`Error: ${err.message}`, 'error');
-        }
+        _reconnectAttempt = 0;
+        await connectToStream({ server });
     }
 
     function disconnect() {
-        _isIntentionalDisconnect = true;
-        if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
         // Keep server-side room membership in sync with the UI.  Without this,
         // listeners who leave still consume a room slot until the host closes it.
         if (userId) {
             apiCall('/api/rooms/leave', { user_id: userId }).catch(() => {});
         }
+        endSession();
+    }
+
+    /** Close the connection for good and go back to the home screen. */
+    function endSession() {
+        _isIntentionalDisconnect = true;
+        if (_reconnectTimer) { clearTimeout(_reconnectTimer); _reconnectTimer = null; }
         if (ws) {
             ws.close();
             ws = null;
@@ -715,7 +787,7 @@
         handleDisconnect({ intentional: true });
     }
 
-    function handleDisconnect({ intentional = false, wasWaiting = false } = {}) {
+    function handleDisconnect({ intentional = false, wasWaiting = false, server = '' } = {}) {
         if (player) {
             player.stop();
         }
@@ -725,13 +797,11 @@
         }
         releaseWakeLock();
         clearInterval(statsInterval);
-        clearInterval(pendingPollInterval);
         clearInterval(latencyReportInterval);
         latencyReportInterval = null;
         clearInterval(_audioUnlockCheckInterval);
         _audioUnlockCheckInterval = null;
         statsInterval = null;
-        pendingPollInterval = null;
 
         setLoading(els.btnConnect, false);
 
@@ -739,6 +809,8 @@
             // User chose to leave — always go home
             showScreen('home');
             setConnectStatus('Disconnected', 'warning');
+            clearInterval(dashboardPollInterval);
+            tabMemory.removeItem(HOSTED_ROOM_KEY);
             currentRoom = null;
             hostSecret = null;
             userId = null;
@@ -751,14 +823,14 @@
             _scheduleReconnect({ waitingForApproval: true });
         } else {
             // Unexpected drop while listening — try to reconnect to resume audio
-            _scheduleReconnect();
+            _scheduleReconnect({ server });
         }
 
         ws = null;
         clientId = null;
     }
 
-    function _scheduleReconnect({ waitingForApproval = false } = {}) {
+    function _scheduleReconnect({ waitingForApproval = false, server = '' } = {}) {
         if (_isIntentionalDisconnect) return;
         _reconnectAttempt++;
         const delay = Math.min(1000 * Math.pow(1.5, _reconnectAttempt), 15000);
@@ -768,7 +840,7 @@
         _reconnectTimer = setTimeout(async () => {
             if (_isIntentionalDisconnect) return;
             console.log('[App] Attempting reconnect...');
-            await connectToStream({ waitingForApproval });
+            await connectToStream({ waitingForApproval, server });
         }, delay);
     }
 
@@ -872,17 +944,24 @@
                 handleRoomRejected(msg);
                 break;
             case 'room_closed':
-                _isIntentionalDisconnect = true;
-                if (ws) ws.close();
-                showScreen('home');
+                endSession();
                 setConnectStatus(msg.message || 'The host closed the room.', 'warning');
                 break;
             case 'play_start':
                 handlePlayStart(msg);
                 break;
+            case 'play_stop':
+                handlePlayStop();
+                break;
             default:
                 console.log('[App] Unknown message:', msg.type);
         }
+    }
+
+    function showNowPlaying(title) {
+        const host = currentRoom && currentRoom.host_name;
+        els.npTitle.textContent = title || 'Audio stream';
+        els.npSource.textContent = host ? `From ${host}` : 'Live stream';
     }
 
     function handlePlayStart(msg) {
@@ -904,9 +983,7 @@
         console.log(`[App] play_start — server_play_at=${playAtServerMs}, offset=${offsetMs.toFixed(1)}ms, delay=${delayMs.toFixed(0)}ms`);
 
         // Update now-playing UI immediately
-        const sourceName = msg.source ? msg.source.split('/').pop() : 'Audio Stream';
-        if (els.npTitle) els.npTitle.textContent = sourceName;
-        if (els.npSource) els.npSource.textContent = msg.source || 'Live stream';
+        showNowPlaying(msg.source);
         if (els.npStatusIcon) els.npStatusIcon.textContent = '';
         if (els.npStatusText) els.npStatusText.textContent = 'Buffering…';
 
@@ -926,12 +1003,24 @@
         }
 
         // After delay, update UI to playing
-        setTimeout(() => {
+        clearTimeout(playStartTimer);
+        playStartTimer = setTimeout(() => {
             if (els.npStatusIcon) els.npStatusIcon.textContent = '';
             if (els.npStatusText) els.npStatusText.textContent = 'Playing';
             if (els.npStatus) els.npStatus.classList.add('playing');
             if (player) player.startVisualizer(els.canvas);
         }, delayMs);
+    }
+
+    /** The song ended, or the host stopped it. */
+    function handlePlayStop() {
+        clearTimeout(playStartTimer);
+        if (player) player.lastPacketTime = 0;  // or updateStats() shows "Streaming" again
+        els.npStatus.classList.remove('playing');
+        els.npStatusText.textContent = 'Waiting for audio';
+        els.npTitle.textContent = 'Nothing playing';
+        els.npSource.textContent = 'Stay on this page. Sound starts by itself.';
+        showFileStopped();
     }
 
     function handleRoomApproved(msg) {
@@ -953,6 +1042,7 @@
                     els.playerRoomCode.textContent = currentRoom.room_code;
                     els.playerRoomCode.hidden = false;
                 }
+                if (player) player.startEngine();
                 statsInterval = setInterval(updateStats, 500);
                 acquireWakeLock();
                 _startAudioUnlockCheck();  // Mobile AudioContext unlock monitor
@@ -965,8 +1055,7 @@
 
     function handleRoomRejected(msg) {
         console.log('[App] Room join rejected.');
-        _isIntentionalDisconnect = true;
-        if (ws) { ws.close(); ws = null; }
+        endSession();
         showScreen('join');
         setJoinStatus(msg.message || 'Your request was rejected by the host.', 'error');
     }
@@ -985,7 +1074,7 @@
         if (player) {
             player.setClock(() => ({
                 offset: syncClient ? syncClient.offset : 0,
-                ready: Boolean(syncClient && syncClient.syncCount > 0),
+                ready: Boolean(syncClient && syncClient.isSynced),
             }));
             player.setHeadphoneDelay(headphoneDelayMs);
             if (typeof msg.playout_delay_ms === 'number') player.setRoomDelay(msg.playout_delay_ms);
@@ -1018,7 +1107,8 @@
 
         // Only navigate to player if we're NOT in waiting-for-approval mode.
         // If we're waiting, room_approved event will trigger the navigation.
-        const waitingForApproval = screens.waiting.classList.contains('active');
+        // (Unless the host approved while this phone was offline.)
+        const waitingForApproval = screens.waiting.classList.contains('active') && !msg.audio_authorized;
         if (!waitingForApproval) {
             showScreen('player');
         }
@@ -1035,14 +1125,9 @@
             els.npStatusIcon.textContent = '';
             els.npStatusText.textContent = 'Streaming';
             els.npStatus.classList.add('playing');
-            els.npTitle.textContent = msg.source ? msg.source.split('/').pop() : 'Audio Stream';
-            els.npSource.textContent = msg.source || 'Live stream';
+            showNowPlaying(msg.source);
 
-            if (player) {
-                player.startVisualizer(els.canvas);
-                // Audio is already streaming — start the playback engine now.
-                player._startPlayback();
-            }
+            if (player) player.startVisualizer(els.canvas);
         } else {
             els.npStatusIcon.textContent = '';
             els.npStatusText.textContent = 'Waiting for audio';
@@ -1051,6 +1136,7 @@
         }
 
         if (!waitingForApproval) {
+            if (player) player.startEngine();
             statsInterval = setInterval(updateStats, 500);
             acquireWakeLock();
             _startAudioUnlockCheck();  // Mobile AudioContext unlock monitor
@@ -1127,7 +1213,7 @@
 
     function setHeadphoneDelay(ms) {
         headphoneDelayMs = Math.max(0, Math.min(500, Math.round(Number(ms) / 10) * 10 || 0));
-        localStorage.setItem(HEADPHONE_DELAY_KEY, String(headphoneDelayMs));
+        deviceMemory.setItem(HEADPHONE_DELAY_KEY, String(headphoneDelayMs));
         renderHeadphoneDelay();
         if (player) player.setHeadphoneDelay(headphoneDelayMs);
         sendLatencyReport();
@@ -1240,7 +1326,34 @@
         }
     }
 
-    async function stopStream(filePath) {
+    /** Host dashboard: turn the file's "Stop" button back into "Play". */
+    function showFileStopped() {
+        const streamFileBtn = $('#btn-stream-file');
+        const uploadStatus = $('#upload-status');
+        if (!streamFileBtn.dataset.streaming) return;
+        const name = streamFileBtn.dataset.filepath.split(/[\\/]/).pop();
+        streamFileBtn.dataset.streaming = '';
+        streamFileBtn.querySelector('.btn-text').textContent = `Play “${name}” for everyone`;
+        uploadStatus.textContent = 'Stopped.';
+        uploadStatus.style.color = '';
+    }
+
+    /** A file can already be playing: the page was reloaded, or it was started with --play. */
+    async function offerToStopFile() {
+        const streamFileBtn = $('#btn-stream-file');
+        if (streamFileBtn.dataset.filepath) return;
+        const state = await fetch(`${baseUrl}/api/media/state`).then((r) => r.json()).catch(() => ({}));
+        if (!state.is_playing || state.mode !== 'file') return;
+        streamFileBtn.dataset.filepath = state.path;
+        streamFileBtn.dataset.streaming = 'true';
+        streamFileBtn.querySelector('.btn-text').textContent = 'Stop';
+        streamFileBtn.style.display = 'flex';
+        const uploadStatus = $('#upload-status');
+        uploadStatus.textContent = `Playing ${state.source} for everyone.`;
+        uploadStatus.hidden = false;
+    }
+
+    async function stopStream() {
         const streamFileBtn = $('#btn-stream-file');
         const uploadStatus = $('#upload-status');
         setLoading(streamFileBtn, true);
@@ -1252,9 +1365,7 @@
         } finally {
             setLoading(streamFileBtn, false);
         }
-        streamFileBtn.dataset.streaming = '';
-        streamFileBtn.querySelector('.btn-text').textContent = `Play “${filePath.split('/').pop()}” for everyone`;
-        if (uploadStatus) { uploadStatus.textContent = 'Stopped.'; uploadStatus.style.color = ''; }
+        showFileStopped();
     }
 
     async function streamFile(filePath) {
@@ -1271,7 +1382,7 @@
 
             if (result.status === 'streaming') {
                 if (uploadStatus) {
-                    uploadStatus.textContent = 'Streaming to everyone. Playback starts in about 2 seconds.';
+                    uploadStatus.textContent = 'Playing for everyone.';
                     uploadStatus.style.color = 'var(--accent-primary)';
                 }
                 if (streamFileBtn) {
@@ -1327,27 +1438,14 @@
 
         // Host dashboard
         els.btnCopyCode.addEventListener('click', () => {
-            const code = els.hostRoomCode.textContent;
-            navigator.clipboard.writeText(code).then(() => {
-                els.btnCopyCode.textContent = 'Copied';
-                setTimeout(() => { els.btnCopyCode.textContent = 'Copy code'; }, 2000);
-            });
+            copyText(els.hostRoomCode.textContent, els.btnCopyCode, 'Copied');
         });
 
         // Share Link button — copies the full join URL (public if tunnel active, LAN otherwise)
         const btnShareLink = $('#btn-share-link');
         if (btnShareLink) {
             btnShareLink.addEventListener('click', () => {
-                const code = els.hostRoomCode.textContent;
-                const base = publicUrl || baseUrl;
-                const shareUrl = `${base}/?room=${encodeURIComponent(code)}`;
-                navigator.clipboard.writeText(shareUrl).then(() => {
-                    const original = btnShareLink.textContent;
-                    btnShareLink.textContent = 'Link copied';
-                    setTimeout(() => {
-                        btnShareLink.textContent = original;
-                    }, 2500);
-                });
+                copyText(roomLink(), btnShareLink, 'Link copied');
             });
         }
 
@@ -1363,9 +1461,10 @@
                     return;
                 }
                 // Fetch QR from server
-                const code = els.hostRoomCode.textContent;
+                const params = new URLSearchParams({ room_code: currentRoom.room_code });
+                if (inviteToken) params.set('invite', inviteToken);
                 try {
-                    const resp = await fetch(`${baseUrl}/api/qr?room_code=${encodeURIComponent(code)}`);
+                    const resp = await fetch(`${baseUrl}/api/qr?${params}`);
                     const data = await resp.json();
                     if (data.data_uri) {
                         qrImage.src = data.data_uri;
@@ -1424,7 +1523,7 @@
                 const fp = streamFileBtn.dataset.filepath;
                 if (!fp) return;
                 if (streamFileBtn.dataset.streaming) {
-                    stopStream(fp);
+                    stopStream();
                 } else {
                     streamFile(fp);
                 }
@@ -1452,7 +1551,6 @@
         // Waiting room
         els.btnCancelJoin.addEventListener('click', () => {
             _isIntentionalDisconnect = true;
-            clearInterval(pendingPollInterval);
             if (userId) {
                 apiCall('/api/rooms/leave', { user_id: userId }).catch(() => {});
             }
@@ -1499,25 +1597,16 @@
         autoDetectServer();
         initEventListeners();
 
-        // Fetch the public tunnel URL from the server (if tunnel is active).
-        // Used to build internet-facing share links in the host dashboard.
         try {
-            const resp = await fetch(`${baseUrl}/api/tunnel/status`);
-            if (resp.ok) {
-                const data = await resp.json();
-                if (data.active && data.public_url) {
-                    publicUrl = data.public_url;
-                    // Show a subtle indicator on the share button
-                    const btnShare = $('#btn-share-link');
-                    if (btnShare) {
-                        btnShare.title = `Internet link: ${publicUrl}/?room=...`;
-                        btnShare.setAttribute('data-internet', 'true');
-                    }
-                    console.log('[OmniStream] Tunnel active:', publicUrl);
-                }
-            }
+            const info = await fetch(`${baseUrl}/api/client-info`).then((r) => r.json());
+            shareBase = info.share_url;
+            $('#app-version').textContent = `v${info.version}`;
+            // Hosting plays files from, and captures the sound of, the computer
+            // running the server, so only that computer may do it.
+            els.btnHost.hidden = !info.can_host;
+            $('#host-hint').hidden = info.can_host;
         } catch (e) {
-            // Server might not support this endpoint yet — ignore
+            console.warn('[OmniStream] Could not load server info:', e);
         }
 
         // Check URL params — QR code scanning lands here with ?room=CODE
@@ -1540,7 +1629,7 @@
                 // Store invite token for use in joinRoom()
                 window._pendingInviteToken = inviteParam;
             }
-        } else {
+        } else if (!await resumeHosting()) {
             showScreen('home');
         }
 
@@ -1551,7 +1640,7 @@
             }
         });
 
-        console.log('[OmniStream] Web client v0.1.0 initialized');
+        console.log('[OmniStream] Web client ready');
     }
 
     if (document.readyState === 'loading') {

@@ -19,14 +19,16 @@ import asyncio
 import hashlib
 import logging
 import platform
-import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+from omnistream.config import cache_dir, settings
 
 logger = logging.getLogger(__name__)
 
 SOURCE = Path(__file__).resolve().parent.parent / "native" / "capture_mac.swift"
-CACHE_DIR = Path.home() / "Library" / "Caches" / "omnistream"
+CACHE_DIR = cache_dir()
 
 # Exit codes from the helper (see capture_mac.swift).
 EXIT_NO_PERMISSION = 2
@@ -44,10 +46,27 @@ def supported() -> bool:
     """ScreenCaptureKit audio needs macOS 13 or newer."""
     if sys.platform != "darwin":
         return False
+    if (settings.sample_rate, settings.channels) != (48_000, 2):
+        return False  # the helper always records 48 kHz stereo
     try:
         return int(platform.mac_ver()[0].split(".")[0]) >= 13
     except (ValueError, IndexError):
         return False
+
+
+def has_compiler() -> bool:
+    """True if Xcode Command Line Tools are installed.
+
+    Every Mac has /usr/bin/xcrun. Without the tools, running it only opens a
+    dialog offering to install them, so ask xcode-select, which never does.
+    """
+    try:
+        found = subprocess.run(
+            ["xcode-select", "-p"], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return found.returncode == 0 and Path(found.stdout.strip()).is_dir()
 
 
 def binary_path() -> Path:
@@ -56,9 +75,7 @@ def binary_path() -> Path:
 
 
 def can_build() -> bool:
-    return supported() and SOURCE.exists() and (
-        binary_path().exists() or shutil.which("xcrun") is not None
-    )
+    return supported() and SOURCE.exists() and (binary_path().exists() or has_compiler())
 
 
 async def ensure_built() -> Path | None:
@@ -69,7 +86,7 @@ async def ensure_built() -> Path | None:
     async with _build_lock:
         if target.exists():
             return target
-        if shutil.which("xcrun") is None:
+        if not has_compiler():
             logger.info("Native capture unavailable: Xcode Command Line Tools not installed")
             return None
         CACHE_DIR.mkdir(parents=True, exist_ok=True)

@@ -5,31 +5,29 @@ Room Visibility Modes:
     PRIVATE  — Users request, host approves/rejects (waiting room)
     INVITE   — Host generates invite tokens, only valid tokens can join
 
-Room Code Format: XXX-XXXX (e.g., MOV-42K8)
+Room Code Format: XXX-XXXX (e.g., MAV-42K8)
     3 letters + 4 alphanumeric = ~2.1 billion unique codes
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import secrets
-import string
 import time
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
-class RoomVisibility(str, Enum):
+class RoomVisibility(StrEnum):
     PUBLIC = "public"
     PRIVATE = "private"
     INVITE = "invite"
 
 
-class JoinStatus(str, Enum):
+class JoinStatus(StrEnum):
     APPROVED = "approved"
     PENDING = "pending"
     REJECTED = "rejected"
@@ -120,20 +118,27 @@ class Room:
             "host_secret": self.host_secret,
             "users": {uid: {"display_name": u.display_name, "joined_at": u.joined_at}
                       for uid, u in self.users.items()},
-            "pending_requests": {uid: {"display_name": r.display_name, "requested_at": r.requested_at}
-                                 for uid, r in self.join_requests.items()
-                                 if r.status == JoinStatus.PENDING},
+            "pending_requests": {
+                uid: {"display_name": r.display_name, "requested_at": r.requested_at}
+                for uid, r in self.join_requests.items()
+                if r.status == JoinStatus.PENDING
+            },
             "invites": {tok: {"max_uses": i.max_uses, "uses": i.uses, "is_valid": i.is_valid}
                         for tok, i in self.invites.items()},
         })
         return info
 
 
+# Codes get read out loud and typed on phones, so leave out the characters
+# people mix up: 0 and O, and 1, I and L.
+_CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ"
+_CODE_DIGITS = "23456789"
+
+
 def _generate_room_code() -> str:
-    """Generate a room code like MOV-42K8."""
-    letters = ''.join(secrets.choice(string.ascii_uppercase) for _ in range(3))
-    chars = string.ascii_uppercase + string.digits
-    suffix = ''.join(secrets.choice(chars) for _ in range(4))
+    """Generate a room code like MAV-42K8."""
+    letters = ''.join(secrets.choice(_CODE_LETTERS) for _ in range(3))
+    suffix = ''.join(secrets.choice(_CODE_LETTERS + _CODE_DIGITS) for _ in range(4))
     return f"{letters}-{suffix}"
 
 
@@ -152,22 +157,26 @@ class RoomManager:
         room = manager.create_room("host_123", "John", visibility="private")
 
         # Guest tries to join
-        result = manager.join_room("MOV-42K8", "guest_456", "Jane")
+        result = manager.join_room("MAV-42K8", "guest_456", "Jane")
         # result.status == "pending" for private rooms
 
         # Host approves
-        manager.approve_join("MOV-42K8", "guest_456", host_secret="...")
+        manager.approve_join("MAV-42K8", "guest_456", host_secret="...")
     """
 
     def __init__(self) -> None:
         self._rooms: dict[str, Room] = {}           # room_id -> Room
         self._code_to_id: dict[str, str] = {}       # room_code -> room_id
         self._user_to_room: dict[str, str] = {}     # user_id -> room_id
-        self._lock = asyncio.Lock()
 
     @property
     def room_count(self) -> int:
         return len(self._rooms)
+
+    @property
+    def has_restricted_room(self) -> bool:
+        """True if the host has limited who may listen (private or invite-only)."""
+        return any(r.visibility != RoomVisibility.PUBLIC for r in self._rooms.values())
 
     def get_room_by_code(self, code: str) -> Room | None:
         """Look up a room by its public code."""
@@ -187,7 +196,19 @@ class RoomManager:
             return self._rooms.get(room_id)
         return None
 
-    def list_rooms(self, include_private: bool = False) -> list[dict]:
+    def _waiting_room(self, user_id: str) -> Room | None:
+        """The private room this user has asked to join, if the host hasn't answered yet."""
+        for room in self._rooms.values():
+            request = room.join_requests.get(user_id)
+            if request and request.status == JoinStatus.PENDING:
+                return room
+        return None
+
+    def is_waiting(self, user_id: str) -> bool:
+        """True if this user is waiting for a host to let them in."""
+        return self._waiting_room(user_id) is not None
+
+    def list_rooms(self, include_private: bool = False) -> list[dict[str, Any]]:
         """List all discoverable rooms."""
         rooms = []
         for room in self._rooms.values():
@@ -280,7 +301,11 @@ class RoomManager:
 
         # Already in this room?
         if user_id in room.users:
-            return {"status": "approved", "room": room.to_public_dict(), "message": "Already in room"}
+            return {
+                "status": "approved",
+                "room": room.to_public_dict(),
+                "message": "Already in room",
+            }
 
         # Check visibility mode
         if room.visibility == RoomVisibility.PUBLIC:
@@ -350,13 +375,12 @@ class RoomManager:
         if not room:
             # Pending private-room users are not in _user_to_room yet, but
             # they must still be able to cancel a request from another device.
-            for candidate in self._rooms.values():
-                request = candidate.join_requests.get(user_id)
-                if request and request.status == JoinStatus.PENDING:
-                    candidate.join_requests.pop(user_id, None)
-                    logger.info("Pending join cancelled: %s → %s", user_id, candidate.room_code)
-                    return True
-            return False
+            waiting_room = self._waiting_room(user_id)
+            if waiting_room is None:
+                return False
+            waiting_room.join_requests.pop(user_id)
+            logger.info("Pending join cancelled: %s → %s", user_id, waiting_room.room_code)
+            return True
 
         room.users.pop(user_id, None)
         room.join_requests.pop(user_id, None)
@@ -385,7 +409,8 @@ class RoomManager:
         token = secrets.token_urlsafe(16)
         room.invites[token] = InviteToken(token=token, max_uses=max_uses)
 
-        logger.info("Invite created for room %s: %s (max_uses=%d)", room.room_code, token[:8] + "...", max_uses)
+        logger.info("Invite created for room %s: %s... (max_uses=%d)",
+                    room.room_code, token[:8], max_uses)
         return {
             "status": "ok",
             "token": token,

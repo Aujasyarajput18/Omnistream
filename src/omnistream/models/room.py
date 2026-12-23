@@ -7,25 +7,25 @@ import string
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 
-class RoomVisibility(str, Enum):
+class RoomVisibility(StrEnum):
     """Room access control mode."""
     PUBLIC = "public"    # Anyone with code joins immediately
     PRIVATE = "private"  # Users enter waiting room, host approves
     INVITE = "invite"    # Host generates invite tokens
 
 
-class UserRole(str, Enum):
+class UserRole(StrEnum):
     """User role within a room."""
     HOST = "host"
     LISTENER = "listener"
 
 
-class UserStatus(str, Enum):
+class UserStatus(StrEnum):
     """Connection status of a user."""
     CONNECTED = "connected"
     PENDING = "pending"       # In waiting room (private rooms)
@@ -33,7 +33,7 @@ class UserStatus(str, Enum):
     KICKED = "kicked"
 
 
-class PlaybackState(str, Enum):
+class PlaybackState(StrEnum):
     """Media playback state."""
     IDLE = "idle"
     PLAYING = "playing"
@@ -98,9 +98,7 @@ class Invite:
         """Check if invite is still usable."""
         if self.uses >= self.max_uses:
             return False
-        if self.expires_at is not None and time.time() > self.expires_at:
-            return False
-        return True
+        return not (self.expires_at is not None and time.time() > self.expires_at)
 
 
 @dataclass
@@ -151,7 +149,7 @@ class Room:
     host_secret: str = field(default_factory=_generate_secret)
     visibility: RoomVisibility = RoomVisibility.PRIVATE
 
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_activity: float = field(default_factory=time.time)
 
     # User management

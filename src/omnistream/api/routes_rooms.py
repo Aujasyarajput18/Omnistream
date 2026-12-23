@@ -8,15 +8,18 @@ using the ConnectionRegistry to find the right client.
 
 from __future__ import annotations
 
+import asyncio
+import secrets
 from collections.abc import Callable
+from typing import Any
 
-from fastapi import APIRouter, Query
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Query
 
+from omnistream.api.access import ApiError, require_host
+from omnistream.config import settings
 from omnistream.core.connection_registry import ConnectionRegistry
 from omnistream.core.distributor import Distributor
-from omnistream.core.sync_engine import server_time_ms
-from omnistream.core.room_manager import RoomManager
+from omnistream.core.room_manager import Room, RoomManager
 
 router = APIRouter(prefix="/api/rooms", tags=["rooms"])
 
@@ -24,7 +27,7 @@ router = APIRouter(prefix="/api/rooms", tags=["rooms"])
 room_manager: RoomManager | None = None
 connection_registry: ConnectionRegistry | None = None
 distributor: Distributor | None = None
-stream_state_provider: Callable[[], dict] | None = None
+stream_state_provider: Callable[[], dict[str, Any] | None] | None = None
 
 
 def set_room_manager(manager: RoomManager) -> None:
@@ -45,54 +48,63 @@ def set_distributor(value: Distributor) -> None:
     distributor = value
 
 
-def set_stream_state_provider(provider: Callable[[], dict]) -> None:
+def set_stream_state_provider(provider: Callable[[], dict[str, Any] | None]) -> None:
     """Inject current playback state without coupling room routes to capture."""
     global stream_state_provider
     stream_state_provider = provider
 
 
+def _rooms() -> RoomManager:
+    if room_manager is None:
+        raise ApiError(500, "Room manager not initialized")
+    return room_manager
+
+
+def _hosted_room(room_code: str, host_secret: str) -> Room:
+    """The room with this code, if the caller is its host."""
+    room = _rooms().get_room_by_code(room_code)
+    if not room or room.host_secret != host_secret:
+        raise ApiError(403, "Invalid room or secret")
+    return room
+
+
 # ==================== Room CRUD ====================
 
-@router.post("/create")
+# Host only: being in any room lets you hear the stream, so if anyone could make
+# one, a private room would keep nobody out.
+@router.post("/create", dependencies=[Depends(require_host)])
 async def create_room(
     host_name: str = Query(..., description="Display name of the host"),
     visibility: str = Query("private", description="public, private, or invite"),
-    max_users: int = Query(50, description="Maximum users allowed"),
-) -> dict:
+    max_users: int = Query(
+        settings.max_users_per_room, ge=1, description="Most people allowed, counting the host"
+    ),
+) -> dict[str, Any]:
     """Create a new room. Returns room info with host secret."""
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
     # Generate a temporary host ID (in Phase 3, this comes from the WebSocket client_id)
-    import secrets
     host_id = f"host_{secrets.token_hex(8)}"
 
     try:
-        result = room_manager.create_room(
+        return _rooms().create_room(
             host_id=host_id,
             host_name=host_name,
             visibility=visibility,
             max_users=max_users,
         )
-        return result
-    except Exception as e:
-        return JSONResponse(status_code=400, content={"error": str(e)})
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
 
 
 @router.post("/join")
 async def join_room(
-    room_code: str = Query(..., description="Room code (e.g., MOV-42K8)"),
+    room_code: str = Query(..., description="Room code (e.g., MAV-42K8)"),
     display_name: str = Query(..., description="Your display name"),
     invite_token: str | None = Query(None, description="Invite token for invite-only rooms"),
-) -> dict:
+) -> dict[str, Any]:
     """Join a room. May require host approval for private rooms."""
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
-    import secrets
     user_id = f"user_{secrets.token_hex(8)}"
 
-    result = room_manager.join_room(
+    result = _rooms().join_room(
         room_code=room_code,
         user_id=user_id,
         display_name=display_name,
@@ -100,7 +112,7 @@ async def join_room(
     )
 
     if result.get("status") == "error":
-        return JSONResponse(status_code=400, content=result)
+        raise ApiError(400, result["message"])
 
     result["user_id"] = user_id
     return result
@@ -111,18 +123,15 @@ async def approve_join(
     room_code: str = Query(..., description="Room code"),
     user_id: str = Query(..., description="User ID to approve"),
     host_secret: str = Query(..., description="Host secret token"),
-) -> dict:
+) -> dict[str, Any]:
     """Host approves a pending join request.
 
     Sends a 'room_approved' WebSocket event to the user if they have
     an open connection (they are in the waiting room screen).
     """
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
-    result = room_manager.approve_join(room_code, user_id, host_secret)
+    result = _rooms().approve_join(room_code, user_id, host_secret)
     if result.get("status") == "error":
-        return JSONResponse(status_code=400, content=result)
+        raise ApiError(400, result["message"])
 
     # Push real-time notification to the waiting client
     if connection_registry:
@@ -132,6 +141,11 @@ async def approve_join(
             "message": result.get("message", "You have been approved!"),
         })
 
+        # Someone approved in the middle of a song has missed its play_start.
+        now_playing = stream_state_provider() if stream_state_provider else None
+        if now_playing:
+            await connection_registry.push(user_id, now_playing)
+
         # Pending guests keep a WebSocket solely to receive the decision.
         # Promote their existing socket to the audio distributor only after
         # approval so a private room cannot leak audio before the host agrees.
@@ -139,20 +153,6 @@ async def approve_join(
         websocket = connection_registry.get_websocket(user_id)
         if distributor and client_id and websocket:
             await distributor.add_client(client_id, websocket)
-
-        # A listener approved after playback has begun would otherwise wait
-        # forever for the next track's play_start event.  Give that one socket
-        # the same short lead-time start used for a late WebSocket connection.
-        stream_state = stream_state_provider() if stream_state_provider else {}
-        if websocket and stream_state.get("is_playing"):
-            await websocket.send_json({
-                "type": "play_start",
-                "play_at_ms": server_time_ms() + 500,
-                "source": stream_state.get("source"),
-                "duration_ms": stream_state.get("duration_ms", 0),
-                "sample_rate": stream_state.get("sample_rate"),
-                "channels": stream_state.get("channels"),
-            })
 
     return result
 
@@ -162,18 +162,15 @@ async def reject_join(
     room_code: str = Query(..., description="Room code"),
     user_id: str = Query(..., description="User ID to reject"),
     host_secret: str = Query(..., description="Host secret token"),
-) -> dict:
+) -> dict[str, Any]:
     """Host rejects a pending join request.
 
     Sends a 'room_rejected' WebSocket event to the user if they have
     an open connection (they are in the waiting room screen).
     """
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
-    result = room_manager.reject_join(room_code, user_id, host_secret)
+    result = _rooms().reject_join(room_code, user_id, host_secret)
     if result.get("status") == "error":
-        return JSONResponse(status_code=400, content=result)
+        raise ApiError(400, result["message"])
 
     # Push real-time notification to the waiting client
     if connection_registry:
@@ -188,97 +185,82 @@ async def reject_join(
 @router.post("/leave")
 async def leave_room(
     user_id: str = Query(..., description="Your user ID"),
-) -> dict:
+) -> dict[str, Any]:
     """Leave your current room."""
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
     client_id = connection_registry.get_ws_client_id(user_id) if connection_registry else None
-    success = room_manager.leave_room(user_id)
-    if success:
-        if distributor and client_id:
-            await distributor.remove_client(client_id)
-        return {"status": "left"}
-    return JSONResponse(status_code=400, content={"error": "Not in a room"})
+    if not _rooms().leave_room(user_id):
+        raise ApiError(400, "Not in a room")
+    if distributor and client_id:
+        await distributor.remove_client(client_id)
+    return {"status": "left"}
 
 
 @router.post("/close")
 async def close_room(
     room_code: str = Query(..., description="Room code"),
     host_secret: str = Query(..., description="Host secret token"),
-) -> dict:
+) -> dict[str, Any]:
     """Close a room (host only). Disconnects all users."""
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
+    room = _hosted_room(room_code, host_secret)
 
-    room = room_manager.get_room_by_code(room_code)
-    if not room or room.host_secret != host_secret:
-        return JSONResponse(status_code=403, content={"error": "Invalid room or secret"})
+    # Everyone in the room, and everyone still waiting to be let in.
+    user_ids = [*room.users, *room.join_requests]
+    _rooms().close_room(room_code, host_secret)
+    if connection_registry:
+        # All at once: one unresponsive phone shouldn't keep the host waiting.
+        await asyncio.gather(*(_tell_closed(connection_registry, uid) for uid in user_ids))
+    return {"status": "closed"}
 
-    # Capture the active members before closing removes the room mappings.
-    user_ids = list(room.users)
-    success = room_manager.close_room(room_code, host_secret)
-    if success:
-        for user_id in user_ids:
-            if connection_registry:
-                await connection_registry.push(user_id, {
-                    "type": "room_closed",
-                    "message": "The host closed this room.",
-                })
-                client_id = connection_registry.get_ws_client_id(user_id)
-                if distributor and client_id:
-                    await distributor.remove_client(client_id)
-        return {"status": "closed"}
-    return JSONResponse(status_code=403, content={"error": "Invalid room or secret"})
+
+async def _tell_closed(registry: ConnectionRegistry, user_id: str) -> None:
+    client_id = registry.get_ws_client_id(user_id)
+    if distributor and client_id:
+        await distributor.remove_client(client_id)
+    await registry.push(user_id, {"type": "room_closed", "message": "The host closed this room."})
 
 
 # ==================== Room Info ====================
 
 @router.get("/list")
-async def list_rooms() -> dict:
+async def list_rooms() -> dict[str, Any]:
     """List all discoverable rooms on this server."""
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
-    return {"rooms": room_manager.list_rooms()}
+    return {"rooms": _rooms().list_rooms()}
 
 
 @router.get("/info")
 async def room_info(
     room_code: str = Query(..., description="Room code"),
-    host_secret: str | None = Query(None, description="Host secret — if provided, returns full room info"),
-) -> dict:
+    host_secret: str | None = Query(
+        None, description="Host secret — if provided, returns full room info"
+    ),
+) -> dict[str, Any]:
     """Get info about a room.
-    
+
     With host_secret: returns full room info including users list.
     Without host_secret: returns public info (user count but no names).
     """
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
-    room = room_manager.get_room_by_code(room_code)
+    room = _rooms().get_room_by_code(room_code)
     if not room:
-        return JSONResponse(status_code=404, content={"error": "Room not found"})
+        raise ApiError(404, "Room not found")
 
     # Return full data to the host, public data to others
-    if host_secret and room.host_secret == host_secret:
-        return room.to_host_dict()
-    return room.to_public_dict()
+    if not host_secret or room.host_secret != host_secret:
+        return room.to_public_dict()
+    info = room.to_host_dict()
+    # People stay members when they close the page, so they can come back. Tell
+    # the host who is actually there.
+    for user_id, user in info["users"].items():
+        user["connected"] = bool(connection_registry and connection_registry.is_connected(user_id))
+    return info
 
 
 @router.get("/pending")
 async def pending_requests(
     room_code: str = Query(..., description="Room code"),
     host_secret: str = Query(..., description="Host secret token"),
-) -> dict:
+) -> dict[str, Any]:
     """Get pending join requests for a room (host only)."""
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
-    room = room_manager.get_room_by_code(room_code)
-    if not room or room.host_secret != host_secret:
-        return JSONResponse(status_code=403, content={"error": "Invalid room or secret"})
-
+    room = _hosted_room(room_code, host_secret)
     pending = {
         uid: {"display_name": r.display_name, "requested_at": r.requested_at}
         for uid, r in room.join_requests.items()
@@ -294,12 +276,9 @@ async def create_invite(
     room_code: str = Query(..., description="Room code"),
     host_secret: str = Query(..., description="Host secret token"),
     max_uses: int = Query(1, description="Max number of uses for this invite"),
-) -> dict:
+) -> dict[str, Any]:
     """Create an invite token for invite-only rooms."""
-    if not room_manager:
-        return JSONResponse(status_code=500, content={"error": "Room manager not initialized"})
-
-    result = room_manager.create_invite(room_code, host_secret, max_uses)
+    result = _rooms().create_invite(room_code, host_secret, max_uses)
     if result.get("status") == "error":
-        return JSONResponse(status_code=400, content=result)
+        raise ApiError(400, result["message"])
     return result

@@ -3,7 +3,8 @@ Unit tests for RoomManager — covers the full room lifecycle:
 create → join → approve/reject → leave → close, plus edge cases.
 """
 import pytest
-from omnistream.core.room_manager import RoomManager, JoinStatus
+
+from omnistream.core.room_manager import JoinStatus, RoomManager, _generate_room_code
 
 
 class TestCreateRoom:
@@ -23,6 +24,11 @@ class TestCreateRoom:
         assert len(code) == 8
         assert code[3] == "-"
 
+    def test_codes_have_no_characters_that_look_alike(self):
+        """People read codes out loud and type them on phones."""
+        codes = {_generate_room_code() for _ in range(500)}
+        assert not set("".join(codes)) & set("0O1IL")
+
     def test_create_returns_host_secret(self):
         result = self.mgr.create_room("host_1", "Alice", "public")
         assert "host_secret" in result
@@ -41,7 +47,7 @@ class TestCreateRoom:
         assert result["visibility"] == "invite"
 
     def test_create_invalid_visibility_raises(self):
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="banana"):
             self.mgr.create_room("h", "Host", "banana")
 
     def test_create_host_is_first_user(self):
@@ -251,8 +257,7 @@ class TestHostDict:
     def test_to_host_dict_has_all_required_keys(self):
         mgr = RoomManager()
         r = mgr.create_room("h1", "Host", "private")
-        code, secret = r["room_code"], r["host_secret"]
-        room = mgr.get_room_by_code(code)
+        room = mgr.get_room_by_code(r["room_code"])
         d = room.to_host_dict()
         for key in ["host_id", "host_secret", "users", "pending_requests", "room_code", "room_id",
                     "host_name", "visibility", "user_count", "max_users", "is_streaming"]:

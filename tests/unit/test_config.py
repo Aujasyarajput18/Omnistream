@@ -2,8 +2,8 @@
 Unit tests for Config/Settings.
 Validates defaults match implementation plan requirements.
 """
-import pytest
 from omnistream.config import settings
+from omnistream.core.discovery import BEACON_PORT
 
 
 class TestConfigDefaults:
@@ -16,8 +16,8 @@ class TestConfigDefaults:
 
     def test_udp_discovery_port_not_5353(self):
         """5353 is mDNS — using it causes EADDRINUSE. Must be 45353."""
-        assert settings.udp_discovery_port != 5353
-        assert settings.udp_discovery_port == 45353
+        assert BEACON_PORT != 5353
+        assert BEACON_PORT == 45353
 
     def test_sample_rate_is_48000(self):
         """Standard audio sample rate for Opus encoding."""
@@ -36,7 +36,8 @@ class TestConfigDefaults:
 
     def test_pcm_frame_size_correct(self):
         """frame_size = sample_rate * channels * (bit_depth/8) * (frame_ms/1000)"""
-        expected = int(settings.sample_rate * settings.channels * (settings.bit_depth // 8) * (settings.frame_duration_ms / 1000))
+        bytes_per_second = settings.sample_rate * settings.channels * (settings.bit_depth // 8)
+        expected = int(bytes_per_second * settings.frame_duration_ms / 1000)
         assert settings.pcm_frame_size == expected, \
             f"pcm_frame_size={settings.pcm_frame_size} but expected {expected}"
 

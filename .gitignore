@@ -36,11 +36,13 @@ node_modules/
 Thumbs.db
 .DS_Store
 
-# Uploaded media files (can be large — users provide their own)
-server/media/
-
 # macOS network entitlements (machine-specific)
-server/network_entitlements.plist
+/network_entitlements.plist
+/python-omnistream
+
+# Where everything lived before it became a package. Older checkouts still have
+# a virtual environment and uploaded media in there.
+/server/
 
 # Logs
 *.log

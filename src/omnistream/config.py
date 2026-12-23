@@ -2,136 +2,123 @@
 
 from __future__ import annotations
 
+import os
+import platform
+import re
 import socket
+import subprocess
+import sys
 from pathlib import Path
-from pydantic_settings import BaseSettings
+
 from pydantic import Field
+from pydantic_settings import BaseSettings
+
+# Mobile hotspots (e.g. Jio) that are IPv6-only give the Mac this made-up IPv4
+# address. It only works on the Mac itself; other devices can't reach it.
+CLAT_IPV4 = "192.0.0.2"
+
+
+def cache_dir() -> Path:
+    """Folder for files OmniStream can recreate: uploads and the macOS capture helper."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "omnistream"
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+        return Path(local) / "omnistream" / "Cache"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "omnistream"
+
+
+def _is_usable_ipv4(ip: str) -> bool:
+    return bool(ip) and ip != CLAT_IPV4 and not ip.startswith(("127.", "169.254."))
+
+
+def _outgoing_ip(family: socket.AddressFamily, target: str, port: int) -> str:
+    """Address this machine would use to reach ``target`` ("" if unreachable).
+
+    Connecting a UDP socket only looks up the route; nothing is sent.
+    """
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.1)
+            s.connect((target, port))
+            return str(s.getsockname()[0]).split("%")[0]
+    except OSError:
+        return ""
+
+
+def _mac_lan_address(ifconfig: str, routed_ipv4: str) -> str:
+    """Pick this Mac's address on its Wi-Fi or Ethernet network ("" if none).
+
+    Only real network ports (en0, en1, ...) count. Addresses on bridge100, utun0
+    and similar belong to virtual machines and VPNs, and phones can't reach them.
+    IPv4 comes first because it's short enough to type. On IPv6-only hotspots
+    there is no usable one, so the Mac's global IPv6 address is used.
+    """
+    ipv4: list[str] = []
+    ipv6: list[tuple[int, str]] = []
+    # Each interface starts at the left margin: "en0: flags=...", then indented lines.
+    for block in re.split(r"\n(?=\S)", ifconfig):
+        if not re.match(r"en\d+:", block) or "status: inactive" in block:
+            continue
+        for line in block.splitlines()[1:]:
+            words = line.split()
+            if len(words) < 2:
+                continue
+            address = words[1].split("%")[0]
+            if words[0] == "inet" and _is_usable_ipv4(address):
+                ipv4.append(address)
+            elif (
+                words[0] == "inet6"
+                and "clat46" not in words
+                and not address.lower().startswith("fe80")
+            ):
+                # "secured" addresses stay the same; "temporary" ones expire.
+                ipv6.append((0 if "secured" in words else 1, address))
+    if routed_ipv4 in ipv4:
+        return routed_ipv4
+    if ipv4:
+        return ipv4[0]
+    return min(ipv6, key=lambda candidate: candidate[0])[1] if ipv6 else ""
 
 
 def _get_local_ip() -> str:
-    """Detect the best local network IP address of this machine.
+    """Find the address other devices on the network can use to reach this machine."""
+    # The first target needs a default route. The rest cover networks without
+    # internet, where only the local subnet is reachable.
+    routed_ipv4 = ""
+    for target in ("8.8.8.8", "192.168.1.1", "192.168.0.1", "10.0.0.1"):
+        ip = _outgoing_ip(socket.AF_INET, target, 80)
+        if _is_usable_ipv4(ip):
+            routed_ipv4 = ip
+            break
 
-    On macOS with Jio/mobile hotspot, the system assigns a CLAT IPv4 address
-    (192.0.0.2) that is not routable by other devices. We need to find the
-    real global IPv6 address or the real WiFi IPv4 address.
-
-    Priority order:
-      1. macOS: parse ifconfig for global IPv6 (autoconf secured) on active interfaces
-      2. IPv4 outbound connect (non-CLAT)
-      3. IPv6 outbound connect
-      4. Hostname resolution fallback
-      5. Last resort: whatever socket says (may be CLAT)
-    """
-    import platform
-    import subprocess
-
-    system = platform.system()
-
-    # ── macOS: use ifconfig to find the real address ─────────────────────────
-    if system == "Darwin":
+    if platform.system() == "Darwin":
         try:
-            result = subprocess.run(
-                ["ifconfig"],
-                capture_output=True, text=True, timeout=3,
-            )
-            if result.returncode == 0:
-                lines = result.stdout.split("\n")
-                current_iface = ""
-                iface_active = False
-                ipv6_candidates: list[str] = []
-                ipv4_candidates: list[str] = []
-
-                for line in lines:
-                    stripped = line.strip()
-                    # Track current interface
-                    if not line.startswith(" ") and not line.startswith("\t"):
-                        current_iface = stripped.split(":")[0]
-                        iface_active = "status: active" in result.stdout[
-                            result.stdout.find(current_iface):
-                            result.stdout.find(current_iface) + 500
-                        ]
-
-                    # IPv6 addresses — want global (not fe80/link-local, not clat46, not ::1)
-                    if stripped.startswith("inet6 ") and "clat46" not in stripped:
-                        parts = stripped.split()
-                        if len(parts) >= 2:
-                            addr = parts[1].split("%")[0]
-                            if (addr != "::1"
-                                    and not addr.lower().startswith("fe80")
-                                    and ":" in addr):
-                                # Prefer "autoconf secured" over "autoconf temporary"
-                                priority = 0 if "secured" in stripped else 1
-                                ipv6_candidates.append((priority, addr))
-
-                    # IPv4 addresses — exclude loopback and CLAT
-                    if stripped.startswith("inet ") and "inet6" not in stripped:
-                        parts = stripped.split()
-                        if len(parts) >= 2:
-                            addr = parts[1]
-                            if (not addr.startswith("127.")
-                                    and addr != "192.0.0.2"
-                                    and "." in addr):
-                                ipv4_candidates.append(addr)
-
-                # Return the best global IPv6 first (sorted: secured before temporary)
-                if ipv6_candidates:
-                    ipv6_candidates.sort(key=lambda x: x[0])
-                    return ipv6_candidates[0][1]
-
-                # Then try a real IPv4
-                if ipv4_candidates:
-                    return ipv4_candidates[0]
-        except Exception:
+            ifconfig = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
             pass
+        else:
+            found = _mac_lan_address(ifconfig.stdout, routed_ipv4)
+            if found:
+                return found
 
-    # ── Generic: IPv4 outbound connect (non-CLAT) ───────────────────────────
-    ipv4_targets = [("8.8.8.8", 80), ("192.168.1.1", 80), ("192.168.0.1", 80), ("10.0.0.1", 80)]
-    for host, port in ipv4_targets:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.settimeout(0.1)
-                s.connect((host, port))
-                ip = s.getsockname()[0]
-                if ip and not ip.startswith("127.") and ip != "192.0.0.2":
-                    return ip
-        except Exception:
-            continue
+    if routed_ipv4:
+        return routed_ipv4
 
-    # ── Generic: IPv6 outbound connect (Jio-style networks) ─────────────────
+    # IPv6-only networks (Jio-style hotspots).
+    ipv6 = _outgoing_ip(socket.AF_INET6, "2001:4860:4860::8888", 53)
+    if ipv6 and ipv6 != "::1" and not ipv6.lower().startswith("fe80"):
+        return ipv6
+
     try:
-        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
-            s.settimeout(0.5)
-            s.connect(("2001:4860:4860::8888", 53))
-            ip = s.getsockname()[0].split("%")[0]
-            if ip and ip != "::1" and not ip.lower().startswith("fe80"):
-                return ip
-    except Exception:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            if _is_usable_ipv4(str(info[4][0])):
+                return str(info[4][0])
+    except OSError:
         pass
 
-    # ── Fallback: hostname resolution ────────────────────────────────────────
-    try:
-        hostname = socket.gethostname()
-        for info in socket.getaddrinfo(hostname, None):
-            ip = info[4][0].split("%")[0]
-            if not ip.startswith("127.") and ip != "::1" and ip != "192.0.0.2":
-                if ":" not in ip:  # prefer IPv4 here
-                    return ip
-    except Exception:
-        pass
-
-    # ── Last resort: accept CLAT if that's all we have ───────────────────────
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.settimeout(0.1)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            if ip and not ip.startswith("127."):
-                return ip
-    except Exception:
-        pass
-
-    return "127.0.0.1"
-
+    # Last resort: the CLAT address, if that's all there is.
+    return _outgoing_ip(socket.AF_INET, "8.8.8.8", 80) or "127.0.0.1"
 
 
 class Settings(BaseSettings):
@@ -139,45 +126,70 @@ class Settings(BaseSettings):
 
     # --- Network ---
     host: str = Field(default="0.0.0.0", description="Bind address for the API server")
-    port: int = Field(default=8000, description="HTTP/WebSocket port")
-    udp_audio_port: int = Field(default=5354, description="UDP port for audio packet distribution")
-    udp_sync_port: int = Field(default=5355, description="UDP port for clock sync protocol")
-    udp_discovery_port: int = Field(default=45353, description="UDP port for room discovery beacons (avoids mDNS conflict)")
+    port: int = Field(default=8000, ge=1, le=65535, description="HTTP/WebSocket port")
     local_ip: str = Field(default_factory=_get_local_ip, description="Auto-detected LAN IP")
 
+    # --- Access ---
+    anyone_can_host: bool = Field(
+        default=False,
+        description="Let any device on the network host, not just this computer",
+    )
+    allowed_hosts: str = Field(
+        default="",
+        description="Extra names this server may be opened under, separated by commas",
+    )
+
     # --- Audio ---
-    sample_rate: int = Field(default=48000, description="Audio sample rate in Hz")
-    channels: int = Field(default=2, description="Audio channels (1=mono, 2=stereo)")
-    bit_depth: int = Field(default=16, description="Bits per sample")
-    frame_duration_ms: int = Field(default=20, description="Duration of each audio frame in ms")
-    opus_bitrate: int = Field(default=128000, description="Opus encoder target bitrate in bps")
+    sample_rate: int = Field(
+        default=48000, ge=8000, le=96000, description="Audio sample rate in Hz"
+    )
+    channels: int = Field(default=2, ge=1, le=2, description="Audio channels (1=mono, 2=stereo)")
+    bit_depth: int = Field(default=16, ge=16, le=16, description="Bits per sample")
+    frame_duration_ms: int = Field(
+        default=20, ge=5, le=100, description="Duration of each audio frame in ms"
+    )
 
     # --- Room Defaults ---
-    max_users_per_room: int = Field(default=50, description="Maximum users per room")
-    room_expiry_hours: int = Field(default=24, description="Room auto-expiry after inactivity")
-    join_request_timeout_s: int = Field(default=60, description="Timeout for pending join requests")
+    max_users_per_room: int = Field(
+        default=50, ge=1, description="Most people in one room, counting the host"
+    )
 
     # --- Sync ---
     sync_heartbeat_interval_ms: int = Field(default=200, description="Sync heartbeat interval")
     clock_sync_interval_s: int = Field(default=2, description="How often clients sync clocks")
-    max_drift_before_hard_resync_ms: int = Field(default=500, description="Drift threshold for hard resync")
+    max_drift_before_hard_resync_ms: int = Field(
+        default=500, description="Drift threshold for hard resync"
+    )
     playout_floor_ms: int = Field(
         default=80,
-        description="Lowest room-wide playout delay. Rises automatically when a listener needs more.",
+        description="Lowest room-wide playout delay. Rises when a listener needs more.",
     )
     playout_max_ms: int = Field(default=1000, description="Highest room-wide playout delay")
 
     # --- Paths ---
-    media_dir: Path = Field(default=Path("./media"), description="Default media directory")
-    web_client_dir: Path = Field(default=Path("../web-client"), description="Web client static files")
+    media_dir: Path = Field(
+        default_factory=lambda: cache_dir() / "media",
+        description="Where uploaded files are kept until the server stops",
+    )
+    web_client_dir: Path = Field(
+        default=Path(__file__).parent / "web", description="Web client static files"
+    )
 
     # --- Discovery ---
-    discovery_beacon_interval_s: int = Field(default=3, description="Discovery beacon broadcast interval")
     hostname: str = Field(default_factory=socket.gethostname, description="Host device name")
 
     # --- Tunnel (Cloudflare) ---
-    enable_tunnel: bool = Field(default=True, description="Auto-start Cloudflare Tunnel for internet sharing")
-    public_url: str | None = Field(default=None, description="Public HTTPS URL from Cloudflare Tunnel (set at runtime)")
+    enable_tunnel: bool = Field(
+        default=False, description="Share over the internet through a Cloudflare Tunnel"
+    )
+    public_url: str | None = Field(
+        default=None, description="Public HTTPS URL from Cloudflare Tunnel (set at runtime)"
+    )
+
+    @property
+    def local_only(self) -> bool:
+        """True if only this computer can connect."""
+        return self.host in ("127.0.0.1", "localhost", "::1")
 
     @property
     def pcm_frame_size(self) -> int:
@@ -197,6 +209,11 @@ class Settings(BaseSettings):
         if ":" in self.local_ip:
             return f"[{self.local_ip}]"
         return self.local_ip
+
+    @property
+    def share_url(self) -> str:
+        """Address listeners open: the public one if there is a tunnel, else the LAN one."""
+        return self.public_url or f"http://{self.local_ip_formatted}:{self.port}"
 
     @property
     def bonjour_hostname(self) -> str:

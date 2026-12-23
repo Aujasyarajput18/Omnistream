@@ -4,7 +4,8 @@ Uses httpx AsyncClient to test all endpoints end-to-end.
 """
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
+
 from omnistream.api.app import create_app
 
 
@@ -48,11 +49,13 @@ class TestHealthEndpoints:
 
     async def test_no_duplicate_routes(self, app):
         """Regression: duplicate /api/system-audio/check caused 500 errors."""
-        import re, inspect
+        import inspect
+        import re
+        from collections import Counter
+
         from omnistream.api import app as app_module
         src = inspect.getsource(app_module)
         routes = re.findall(r'@app\.(get|post|websocket)\("([^"]+)"', src)
-        from collections import Counter
         counts = Counter(routes)
         dups = {k: v for k, v in counts.items() if v > 1}
         assert not dups, f"Duplicate routes found: {dups}"

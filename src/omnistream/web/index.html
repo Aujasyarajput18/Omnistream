@@ -7,8 +7,9 @@
     <meta name="description" content="Listen to the audio from one computer on everyone's phone, in sync, over the local network.">
     <meta name="theme-color" content="#121212">
     <title>OmniStream</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%23e5484d'/%3E%3C/svg%3E">
     <!-- No web fonts: this page is often served on a hotspot with no internet. -->
-    <link rel="stylesheet" href="css/style.css?v=0.7.0">
+    <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
     <!-- ==================== HOME ==================== -->
@@ -37,6 +38,7 @@
                     <span class="choice-arrow" aria-hidden="true">→</span>
                 </button>
             </div>
+            <p id="host-hint" class="host-hint" hidden>To host a room, open OmniStream on the computer that's running it.</p>
 
             <details class="direct-connect" id="direct-connect-section">
                 <summary>Connect to a server address instead</summary>
@@ -59,7 +61,7 @@
             </div>
 
             <footer class="page-footer">
-                <span>v0.1.0</span>
+                <span id="app-version"></span>
                 <a href="https://github.com/Aujasyarajput18/Omnistream" rel="noopener" target="_blank">Source on GitHub</a>
             </footer>
         </div>
@@ -324,9 +326,9 @@
         </main>
     </div>
 
-    <script src="js/sync-client.js?v=0.7.0"></script>
-    <script src="js/playout-engine.js?v=0.7.0"></script>
-    <script src="js/audio-player.js?v=0.7.0"></script>
-    <script src="js/app.js?v=0.7.0"></script>
+    <script src="js/sync-client.js"></script>
+    <script src="js/playout-engine.js"></script>
+    <script src="js/audio-player.js"></script>
+    <script src="js/app.js"></script>
 </body>
 </html>

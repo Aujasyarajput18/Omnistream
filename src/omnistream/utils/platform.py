@@ -4,24 +4,26 @@ System audio capture (loopback) is how OmniStream grabs whatever audio
 the host device is currently playing — Spotify, YouTube, movies, anything.
 
 Each OS handles this differently:
-    macOS:   Requires a virtual audio driver (BlackHole) + Multi-Output Device
+    macOS:   A virtual audio driver (BlackHole) + Multi-Output Device. Only used
+             where native_capture can't run (before macOS 13, or no permission).
     Linux:   PulseAudio/PipeWire monitor source (works out of the box)
-    Windows: WASAPI loopback via DirectShow (works out of the box)
+    Windows: A "Stereo Mix" recording device, which has to be turned on first
 """
 
 from __future__ import annotations
 
+import logging
 import platform
 import shutil
 import subprocess
-import logging
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 SYSTEM = platform.system()  # "Darwin", "Linux", "Windows"
 
 
-def get_platform_info() -> dict:
+def get_platform_info() -> dict[str, Any]:
     """Get info about the current platform's audio capture capabilities."""
     info = {
         "os": SYSTEM,
@@ -71,7 +73,7 @@ class SystemAudioError(Exception):
 # macOS
 # ============================================================
 
-def _macos_info() -> dict:
+def _macos_info() -> dict[str, Any]:
     """Check macOS system audio capture readiness."""
     has_blackhole = _check_blackhole()
     has_screencapture = _check_screencapturekit()
@@ -216,7 +218,7 @@ def _find_blackhole_device() -> str:
 # Linux
 # ============================================================
 
-def _linux_info() -> dict:
+def _linux_info() -> dict[str, Any]:
     """Check Linux system audio capture readiness."""
     has_pulse = shutil.which("pactl") is not None
     has_pipewire = shutil.which("pw-cli") is not None
@@ -245,7 +247,7 @@ def _linux_info() -> dict:
 
 
 def _find_pulse_monitor() -> str:
-    """Find the PulseAudio monitor source for the default output."""
+    """Find the PulseAudio source that carries what the speakers play."""
     try:
         result = subprocess.run(
             ["pactl", "get-default-sink"],
@@ -256,7 +258,9 @@ def _find_pulse_monitor() -> str:
             return f"{default_sink}.monitor"
     except Exception:
         pass
-    return "default"
+    # PulseAudio before version 15 can't answer that, and PipeWire systems may not
+    # have pactl. Never fall back to "default": that's usually the microphone.
+    return "@DEFAULT_MONITOR@"
 
 
 def _linux_ffmpeg_args() -> list[str]:
@@ -272,43 +276,62 @@ def _linux_ffmpeg_args() -> list[str]:
 # Windows
 # ============================================================
 
-def _windows_info() -> dict:
+_WINDOWS_SETUP = (
+    'Windows can only send out its own sound through a recording device called "Stereo Mix", '
+    "and it's turned off or missing.\n"
+    "\n"
+    "To turn it on:\n"
+    "  1. Open Settings → System → Sound → More sound settings\n"
+    "  2. On the Recording tab, right-click the list and choose Show Disabled Devices\n"
+    "  3. Right-click Stereo Mix and choose Enable\n"
+    "\n"
+    "Then reload this page. If it isn't in the list, your sound card doesn't have it. "
+    "Playing a file works without it.\n"
+)
+
+
+def _windows_info() -> dict[str, Any]:
     """Check Windows system audio capture readiness."""
-    # Windows WASAPI loopback usually works out of the box via DirectShow
+    device = _find_windows_loopback()
+    if device is None:
+        return {
+            "system_audio_supported": False,
+            "setup_required": True,
+            "capture_method": "dshow",
+            "instructions": _WINDOWS_SETUP,
+        }
     return {
         "system_audio_supported": True,
         "setup_required": False,
         "capture_method": "dshow",
-        "instructions": "Windows DirectShow loopback detected. System audio capture ready.",
+        "instructions": f"{device} detected. System audio capture ready.",
     }
 
 
 def _windows_ffmpeg_args() -> list[str]:
-    """FFmpeg args for Windows system audio capture via DirectShow/WASAPI."""
-    # Try to find a loopback device
-    device_name = _find_windows_loopback()
+    """FFmpeg args for Windows system audio capture via DirectShow."""
+    device = _find_windows_loopback()
+    if device is None:
+        raise SystemAudioError(_WINDOWS_SETUP)
     return [
         "-f", "dshow",
-        "-i", f"audio={device_name}",
+        "-i", f"audio={device}",
     ]
 
 
-def _find_windows_loopback() -> str:
-    """Find a suitable Windows audio loopback device."""
+def _find_windows_loopback() -> str | None:
+    """Find a recording device that carries what the speakers play."""
     try:
         result = subprocess.run(
-            ["ffmpeg", "-f", "dshow", "-list_devices", "true", "-i", "dummy"],
-            capture_output=True, text=True, timeout=5,
+            ["ffmpeg", "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5,
         )
-        output = result.stderr.lower()
-        # Look for stereo mix or loopback
-        for keyword in ["stereo mix", "loopback", "what u hear"]:
-            if keyword in output:
-                # Find the actual device name
-                for line in result.stderr.split("\n"):
-                    if keyword in line.lower() and '"' in line:
-                        name = line.split('"')[1]
-                        return name
-    except Exception:
-        pass
-    return "Stereo Mix"
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("Could not list audio devices: %s", e)
+        return None
+    # FFmpeg lists devices as: [dshow @ 000001] "Stereo Mix (Realtek(R) Audio)" (audio)
+    for keyword in ("stereo mix", "loopback", "what u hear"):
+        for line in result.stderr.splitlines():
+            if keyword in line.lower() and '"' in line:
+                return line.split('"')[1]
+    return None

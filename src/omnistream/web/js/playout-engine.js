@@ -9,11 +9,13 @@
  * Each render block, the engine compares the timestamp of the audio it is about
  * to play with the timestamp that *should* be audible right now:
  *
+ *   - Nothing playing yet (start of a stream, after a network stall): start
+ *     exactly on time, by waiting or by skipping the first bit.
  *   - Small error (< 20 ms): play slightly faster or slower (at most 0.5 %,
  *     inaudible) until the error is gone. This also cancels the slow drift
  *     between each phone's sound-card clock and the server.
- *   - Large error (start of a stream, a network stall, a settings change):
- *     jump straight there by inserting silence or skipping audio.
+ *   - Large error (a network stall, a settings change): jump straight there
+ *     by inserting silence or skipping audio.
  *
  * This file is used in two ways:
  *   - as an AudioWorklet module (secure pages: localhost, HTTPS), where it
@@ -23,6 +25,7 @@
  */
 
 const HARD_CORRECT_MS = 20;   // beyond this, jump instead of nudging speed
+const MIN_SPARE_MS = 40;      // two frames: enough to know that more is coming in time
 const MAX_RATE_ADJUST = 0.005; // ±0.5 % playback speed for soft correction
 const RATE_GAIN = 0.0004;      // speed change per ms of error (10 ms → 0.4 %)
 const MAX_QUEUE_MS = 3000;     // never hold more than this much audio
@@ -123,12 +126,20 @@ class PlayoutCore {
         let err = this.readTs() - wantTs;   // > 0: audio is early, < 0: late
         let start = 0;
 
-        if (err > HARD_CORRECT_MS) {
+        // Small errors are fine while playing: they're nudged away. When starting,
+        // start exactly on time, unless audio only just arrives in time. Skipping
+        // some of that would sound choppy.
+        const spareMs = this.bufferedMs() + err;   // left if we skip to the right moment
+        const maxEarlyMs = this._wasPlaying ? HARD_CORRECT_MS : 0;
+        const maxLateMs = this._wasPlaying || spareMs < MIN_SPARE_MS ? HARD_CORRECT_MS : 0;
+
+        if (err > maxEarlyMs) {
             // Too early: stay silent until the right moment, then start exactly.
             const silent = Math.round((err * this.outputRate) / 1000);
             if (silent >= n) {
                 outL.fill(0);
                 outR.fill(0);
+                this._wasPlaying = false;
                 return;
             }
             outL.fill(0, 0, silent);
@@ -137,7 +148,7 @@ class PlayoutCore {
             err = 0;
             this.fade = FADE_SAMPLES;
             this.jumps++;
-        } else if (err < -HARD_CORRECT_MS) {
+        } else if (err < -maxLateMs) {
             // Too late: skip ahead to what should be playing now.
             this._skip(Math.round((-err * this.streamRate) / 1000));
             this.fade = FADE_SAMPLES;

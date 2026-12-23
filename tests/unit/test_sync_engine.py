@@ -3,7 +3,7 @@ Unit tests for the SyncEngine (NTP-like clock synchronization server).
 Tests offset calculation, RTT tracking, and client registration.
 """
 import time
-import pytest
+
 from omnistream.core.sync_engine import SyncEngine, server_time_ms
 
 
@@ -58,7 +58,7 @@ class TestSyncEngine:
 
     def test_multiple_sync_requests_same_client(self):
         self.engine.register_client("c1")
-        for i in range(10):
+        for _ in range(10):
             req = {"type": "clock_sync_req", "t0": server_time_ms()}
             resp = self.engine.handle_sync_request("c1", req)
             assert resp["type"] == "clock_sync_res"

@@ -7,25 +7,26 @@ same wall-clock moment.
 
 Protocol (over WebSocket JSON):
     1. Client sends:  {"type": "clock_sync_req", "t0": <client_send_time_ms>}
-    2. Server responds: {"type": "clock_sync_res", "t0": ..., "t1": <server_recv>, "t2": <server_send>}
+    2. Server responds: {"type": "clock_sync_res", "t0": ...,
+                         "t1": <server_recv>, "t2": <server_send>}
     3. Client receives at t3 and calculates:
         RTT = (t3 - t0) - (t2 - t1)
         offset = ((t1 - t0) + (t2 - t3)) / 2
         → server_time ≈ client_time + offset
 
-The offset is refined over multiple samples using a median filter to reject
-outliers, weighted towards the lowest-RTT measurements (most accurate).
-The server additionally tracks per-client RTT history and emits a drift_alert
-to clients whose estimated clock skew suddenly jumps.
+The client keeps measuring, and uses the offset from its quickest recent
+exchange: that's the most accurate one. The server flags replies that it was slow
+to send (``rtt_spike``), and the client then measures again.
 """
 
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Any
+
+from omnistream.core.packet import server_time_us
 
 logger = logging.getLogger(__name__)
 
@@ -33,12 +34,12 @@ logger = logging.getLogger(__name__)
 def server_time_ms() -> float:
     """Get current server time in milliseconds (Unix wall clock).
 
-    Uses time.time() so it matches the client's Date.now() — both are
-    ms since Unix epoch. The resulting clock offset between client and
-    server will be near-zero (just network propagation delay), making
-    the Offset stat human-readable.
+    It matches the client's Date.now() — both are ms since Unix epoch.
+    The resulting clock offset between client and server will be
+    near-zero (just network propagation delay), making the Offset stat
+    human-readable.
     """
-    return time.time() * 1000.0
+    return server_time_us() / 1000
 
 
 @dataclass
@@ -117,14 +118,19 @@ class ClientSyncState:
         if self.sync_count == self.WARMUP_SAMPLES:
             # Baseline = median of first N samples
             self.baseline_rtt_ms = median(self.rtt_history[:self.WARMUP_SAMPLES])
-            logger.debug("Sync baseline set for %s: %.2fms", self.client_id[:8], self.baseline_rtt_ms)
-        elif self.sync_count > self.WARMUP_SAMPLES and self.baseline_rtt_ms > 0:
-            if processing > self.baseline_rtt_ms * self.RTT_SPIKE_FACTOR:
-                spike_detected = True
-                logger.warning(
-                    "RTT spike detected for client %s: %.2fms vs baseline %.2fms",
-                    self.client_id[:8], processing, self.baseline_rtt_ms,
-                )
+            logger.debug(
+                "Sync baseline set for %s: %.2fms", self.client_id[:8], self.baseline_rtt_ms
+            )
+        elif (
+            self.sync_count > self.WARMUP_SAMPLES
+            and self.baseline_rtt_ms > 0
+            and processing > self.baseline_rtt_ms * self.RTT_SPIKE_FACTOR
+        ):
+            spike_detected = True
+            logger.debug(
+                "Slow sync reply to client %s: %.2fms vs baseline %.2fms",
+                self.client_id[:8], processing, self.baseline_rtt_ms,
+            )
 
         response: dict[str, Any] = {
             "type": "clock_sync_res",
@@ -187,7 +193,7 @@ class SyncEngine:
         self._clients.pop(client_id, None)
         logger.debug("Sync: unregistered client %s", client_id[:8])
 
-    def handle_sync_request(self, client_id: str, msg: dict) -> dict[str, Any]:
+    def handle_sync_request(self, client_id: str, msg: dict[str, Any]) -> dict[str, Any]:
         """Handle a clock_sync_req from a client.
 
         Timestamps t1 and t2 bracket server processing — their difference

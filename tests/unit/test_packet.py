@@ -2,13 +2,28 @@
 Unit tests for the binary packet format.
 Tests every field parse/serialize round-trip and all edge cases.
 """
+import statistics
 import struct
+
 import pytest
+
 from omnistream.core.packet import (
-    AudioPacket, PacketType, PacketFlags, HEADER_SIZE,
-    SequenceCounter, server_time_us,
+    HEADER_SIZE,
+    AudioPacket,
+    PacketType,
+    SequenceCounter,
+    server_time_us,
 )
 from omnistream.core.sync_engine import server_time_ms
+
+
+def test_the_clock_is_precise():
+    """Listeners set their clocks by this one, so its steps must be tiny."""
+    readings = [server_time_us()]
+    while readings[-1] - readings[0] < 50_000:
+        readings.append(server_time_us())
+    steps = [b - a for a, b in zip(readings, readings[1:], strict=False)]
+    assert statistics.median(step for step in steps if step) < 1000
 
 
 class TestHeader:
@@ -80,7 +95,6 @@ class TestAudioPacket:
         payload = b"X" * 100
         pkt = self._make_packet(payload=payload)
         raw = pkt.serialize()
-        view = memoryview(raw)
         payload_len = struct.unpack_from(">H", raw, 12)[0]
         assert payload_len == 100
 
@@ -93,7 +107,7 @@ class TestAudioPacket:
     def test_deserialize_truncated_raises(self):
         pkt = self._make_packet(payload=b"ABCD")
         raw = pkt.serialize()
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="too short"):
             AudioPacket.deserialize(raw[:5])  # only header fragment — must raise
 
     def test_timestamp_us_roundtrip(self):

@@ -31,6 +31,10 @@ from starlette.websockets import WebSocketState
 
 logger = logging.getLogger(__name__)
 
+# A phone that is locked or out of range accepts no data. Don't make the host's
+# request (approve, close room) wait for it.
+PUSH_TIMEOUT_S = 2.0
+
 
 @dataclass
 class RegisteredConnection:
@@ -41,17 +45,13 @@ class RegisteredConnection:
 
 
 class ConnectionRegistry:
-    """Global registry mapping room user_ids to live WebSocket connections.
-
-    Thread-safe: uses asyncio.Lock for all mutations.
-    """
+    """Global registry mapping room user_ids to live WebSocket connections."""
 
     def __init__(self) -> None:
         # user_id → connection (one active connection per user)
         self._by_user: dict[str, RegisteredConnection] = {}
         # ws_client_id → user_id (for efficient unregister on disconnect)
         self._by_ws_id: dict[str, str] = {}
-        self._lock = asyncio.Lock()
 
     def register(self, user_id: str, ws_client_id: str, websocket: WebSocket) -> None:
         """Link a room user_id to a live WebSocket connection.
@@ -101,6 +101,10 @@ class ConnectionRegistry:
         conn = self._by_user.get(user_id)
         return conn.websocket if conn else None
 
+    def is_connected(self, user_id: str) -> bool:
+        """True if this room user has the page open right now."""
+        return user_id in self._by_user
+
     def get_ws_client_id(self, user_id: str) -> str | None:
         """Get the distributor/sync client ID associated with a room user."""
         conn = self._by_user.get(user_id)
@@ -118,7 +122,8 @@ class ConnectionRegistry:
 
         try:
             if conn.websocket.client_state == WebSocketState.CONNECTED:
-                await conn.websocket.send_json(message)
+                async with asyncio.timeout(PUSH_TIMEOUT_S):
+                    await conn.websocket.send_json(message)
                 logger.debug("Registry: pushed %s to user %s", message.get("type"), user_id[:8])
                 return True
             else:
